@@ -275,6 +275,10 @@ class ThumbnailLoader(QRunnable):
 
 class ImageView(QGraphicsView):
 
+    MIN_ZOOM = 0.05
+    MAX_ZOOM = 16.0
+    WHEEL_ZOOM_FACTOR = 1.15
+
     def __init__(self, parent=None):
 
         super().__init__(parent)
@@ -286,6 +290,8 @@ class ImageView(QGraphicsView):
         self.image_item = None
 
         self.fit_mode = True
+
+        self._middle_drag_position = None
 
         self.setBackgroundBrush(
             Qt.GlobalColor.darkGray
@@ -299,6 +305,17 @@ class ImageView(QGraphicsView):
         self.setAlignment(
             Qt.AlignmentFlag.AlignCenter
         )
+
+        # Keep the image point under the cursor stationary while zooming.
+        self.setTransformationAnchor(
+            QGraphicsView.ViewportAnchor.AnchorUnderMouse
+        )
+
+        self.setResizeAnchor(
+            QGraphicsView.ViewportAnchor.AnchorViewCenter
+        )
+
+        self.setMouseTracking(True)
 
     def clear_image(self):
 
@@ -347,6 +364,78 @@ class ImageView(QGraphicsView):
         self.resetTransform()
 
         self.centerOn(self.image_item)
+
+    def wheelEvent(self, event):
+
+        if self.image_item is None:
+            event.ignore()
+            return
+
+        delta = event.angleDelta().y()
+
+        if delta == 0:
+            event.ignore()
+            return
+
+        current_zoom = self.transform().m11()
+        factor = self.WHEEL_ZOOM_FACTOR ** (delta / 120.0)
+        target_zoom = max(
+            self.MIN_ZOOM,
+            min(self.MAX_ZOOM, current_zoom * factor),
+        )
+        factor = target_zoom / current_zoom
+
+        if abs(factor - 1.0) > 1e-9:
+            self.fit_mode = False
+            self.scale(factor, factor)
+
+        event.accept()
+
+    def mousePressEvent(self, event):
+
+        if (
+            event.button() == Qt.MouseButton.MiddleButton
+            and self.image_item is not None
+        ):
+            self._middle_drag_position = event.position().toPoint()
+            self.fit_mode = False
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+            return
+
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+
+        if self._middle_drag_position is not None:
+            position = event.position().toPoint()
+            delta = position - self._middle_drag_position
+            self._middle_drag_position = position
+
+            self.horizontalScrollBar().setValue(
+                self.horizontalScrollBar().value() - delta.x()
+            )
+            self.verticalScrollBar().setValue(
+                self.verticalScrollBar().value() - delta.y()
+            )
+
+            event.accept()
+            return
+
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+
+        if (
+            event.button() == Qt.MouseButton.MiddleButton
+            and self._middle_drag_position is not None
+        ):
+            self._middle_drag_position = None
+            self.unsetCursor()
+            event.accept()
+            return
+
+        super().mouseReleaseEvent(event)
 
     def resizeEvent(self, event):
 
