@@ -450,8 +450,11 @@ class PageListWidget(QListWidget):
 
 class ImageView(QGraphicsView):
 
+    zoom_changed = Signal(float)
+
     MIN_ZOOM = 0.05
     MAX_ZOOM = 16.0
+    SMOOTH_ZOOM_LIMIT = 0.90
     WHEEL_ZOOM_FACTOR = 1.15
 
     def __init__(self, parent=None):
@@ -475,7 +478,6 @@ class ImageView(QGraphicsView):
 
         self.setRenderHints(
             QPainter.RenderHint.Antialiasing
-            | QPainter.RenderHint.SmoothPixmapTransform
         )
 
         self.setAlignment(
@@ -527,6 +529,7 @@ class ImageView(QGraphicsView):
             self.image_item,
             Qt.AspectRatioMode.KeepAspectRatio,
         )
+        self._update_image_transformation()
 
     def show_actual_size(self):
 
@@ -538,6 +541,26 @@ class ImageView(QGraphicsView):
         self.resetTransform()
 
         self.centerOn(self.image_item)
+        self._update_image_transformation()
+
+    def _update_image_transformation(self):
+
+        if self.image_item is None:
+            return
+
+        zoom = self.transform().m11()
+        smooth = zoom <= self.SMOOTH_ZOOM_LIMIT
+        mode = (
+            Qt.TransformationMode.SmoothTransformation
+            if smooth
+            else Qt.TransformationMode.FastTransformation
+        )
+        self.image_item.setTransformationMode(mode)
+        self.setRenderHint(
+            QPainter.RenderHint.SmoothPixmapTransform,
+            smooth,
+        )
+        self.zoom_changed.emit(zoom)
 
     def wheelEvent(self, event):
 
@@ -562,6 +585,7 @@ class ImageView(QGraphicsView):
         if abs(factor - 1.0) > 1e-9:
             self.fit_mode = False
             self.scale(factor, factor)
+            self._update_image_transformation()
 
         event.accept()
 
@@ -643,6 +667,8 @@ class MainWindow(QMainWindow):
         self.page_count = 0
 
         self.current_page = -1
+
+        self.current_image_size = None
 
         # The editable page sequence can reference pages in one or more files.
         self.pages = []
@@ -759,6 +785,9 @@ class MainWindow(QMainWindow):
 
         # Right image display area.
         self.image_view = ImageView()
+        self.image_view.zoom_changed.connect(
+            lambda _zoom: self._update_status()
+        )
 
         splitter.addWidget(left_widget)
 
@@ -959,6 +988,7 @@ class MainWindow(QMainWindow):
             self.pages[0]["filename"] if self.pages else None
         )
         self.current_page = -1
+        self.current_image_size = None
         self.thumbnail_completed = 0
         self.thumbnail_failed = 0
         self.image_view.clear_image()
@@ -1783,6 +1813,7 @@ class MainWindow(QMainWindow):
         token = self.load_token
 
         self.current_page = page_index
+        self.current_image_size = None
 
         worker = PageLoader(
             page["filename"],
@@ -1897,30 +1928,20 @@ class MainWindow(QMainWindow):
         )
 
         if width is not None:
+            self.current_image_size = (width, height)
 
-            size_text = (
-                f"{width} × {height}"
-            )
-
-        else:
-
-            size_text = ""
-
-        thumbnail_text = (
-            f"缩略图 {self.thumbnail_completed}/"
-            f"{self.page_count}"
+        size_text = (
+            f"{self.current_image_size[0]} × {self.current_image_size[1]}"
+            if self.current_image_size is not None
+            else ""
         )
 
-        if self.thumbnail_failed:
-
-            thumbnail_text += (
-                f"（失败 {self.thumbnail_failed}）"
-            )
+        zoom_percent = round(self.image_view.transform().m11() * 100)
 
         modified_text = " | 未保存调整" if self.sequence_modified else ""
         self.statusBar().showMessage(
             f"{filename} | {page_text} | "
-            f"{size_text} | {thumbnail_text}{modified_text}"
+            f"{size_text} | {zoom_percent}%{modified_text}"
         )
 
 
