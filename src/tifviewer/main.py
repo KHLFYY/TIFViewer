@@ -16,16 +16,16 @@ if __package__:
     from .drag_bridge import PageDragBridge
     from .print_support import physical_size_mm, page_layout
     from .print_dialog import PrintDialog, render_job
-    from .ui_style import APP_STYLE, toolbar_icon
+    from .ui_style import APP_STYLE, toolbar_icon, application_icon, logo_pixmap
     from .region_view import RegionDrawingItem
 else:
     from drag_bridge import PageDragBridge
     from print_support import physical_size_mm, page_layout
     from print_dialog import PrintDialog, render_job
-    from ui_style import APP_STYLE, toolbar_icon
+    from ui_style import APP_STYLE, toolbar_icon, application_icon, logo_pixmap
     from region_view import RegionDrawingItem
 
-APP_VERSION = "0.2"
+APP_VERSION = "1.0"
 LAST_UPDATED = "2026-12-31"
 
 
@@ -71,6 +71,7 @@ from PySide6.QtWidgets import (
     QGraphicsItem,
     QGraphicsView,
     QLabel,
+    QPushButton,
     QListWidget,
     QListWidgetItem,
     QListView,
@@ -449,7 +450,9 @@ class MergeWorker(QRunnable):
                     n=1,
                     access="random",
                 )
-                page.write_to_memory()
+                # Evaluate the complete page as a streaming reduction.
+                # Avoid allocating a full-page Python buffer just for validation.
+                page.avg()
 
             os.replace(temporary_filename, self.output_filename)
             temporary_filename = None
@@ -674,6 +677,7 @@ class DrawingItem(QGraphicsItem):
 class ImageView(QGraphicsView):
 
     zoom_changed = Signal(float)
+    open_requested = Signal()
 
     MIN_ZOOM = 0.05
     MAX_ZOOM = 16.0
@@ -688,6 +692,20 @@ class ImageView(QGraphicsView):
         self.setScene(self.scene)
 
         self.image_item = None
+        self.empty_logo = QPushButton(self.viewport())
+        self.empty_logo.setIcon(QIcon(logo_pixmap().scaled(
+            208, 208, Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )))
+        self.empty_logo.setIconSize(QSize(104, 104))
+        self.empty_logo.setStyleSheet("QPushButton { background: transparent; border: none; padding: 0px; }")
+        self.empty_logo.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.empty_logo.setToolTip("打开 TIF 文件")
+        self.empty_logo.setAccessibleName("打开 TIF 文件")
+        self.empty_logo.clicked.connect(self.open_requested)
+        self.empty_logo.setFixedSize(104, 104)
+        self._position_logo()
+        self.empty_logo.show()
 
         self.fit_mode = True
 
@@ -715,14 +733,25 @@ class ImageView(QGraphicsView):
 
         self.setMouseTracking(True)
 
+    def _position_logo(self):
+        viewport = self.viewport()
+        size = 104
+        margin = 24
+        self.empty_logo.setGeometry(max(0, viewport.width() - size - margin),
+                                    max(0, viewport.height() - size - margin), size, size)
+        self.empty_logo.setVisible(viewport.width() >= size + 2 * margin
+                                   and viewport.height() >= size + 2 * margin)
+
     def clear_image(self):
 
         self.scene.clear()
 
         self.image_item = None
+        self._position_logo()
 
     def set_image(self, image):
 
+        self.empty_logo.hide()
         self.scene.clear()
 
         self.image_item = DrawingItem(image)
@@ -737,6 +766,7 @@ class ImageView(QGraphicsView):
         self.fit_to_window()
 
     def set_source(self, source, image_format, pool):
+        self.empty_logo.hide()
         self.scene.clear()
         self.image_item = RegionDrawingItem(source, image_format, pool)
         self.scene.addItem(self.image_item)
@@ -861,6 +891,10 @@ class ImageView(QGraphicsView):
 
         super().resizeEvent(event)
 
+        if hasattr(self, "empty_logo"):
+            self._position_logo()
+            if self.image_item is not None:
+                self.empty_logo.hide()
         if self.fit_mode:
             self.fit_to_window()
 
@@ -876,6 +910,7 @@ class MainWindow(QMainWindow):
         super().__init__()
 
         self.setWindowTitle("TIFViewer")
+        self.setWindowIcon(application_icon())
         self.setStyleSheet(APP_STYLE)
 
         self.resize(1200, 800)
@@ -1024,6 +1059,7 @@ class MainWindow(QMainWindow):
 
         # Right image display area.
         self.image_view = ImageView()
+        self.image_view.open_requested.connect(self.open_file)
         self.image_view.zoom_changed.connect(
             lambda _zoom: self._update_status()
         )
@@ -2277,9 +2313,15 @@ class MainWindow(QMainWindow):
 
 def main():
 
+    if os.name == "nt":
+        # Give the packaged application its own Windows taskbar identity.
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("KHLFYY.TIFViewer")
+
     app = QApplication(sys.argv)
 
     app.setApplicationName("TIFViewer")
+    app.setWindowIcon(application_icon())
 
     window = MainWindow()
 

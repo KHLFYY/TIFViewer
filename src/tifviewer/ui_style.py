@@ -6,6 +6,17 @@ from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
 
+BRANDING_DIR = Path(__file__).parent / "assets" / "branding"
+
+
+def application_icon():
+    return QIcon(str(BRANDING_DIR / "app.ico"))
+
+
+def logo_pixmap():
+    return QPixmap(str(BRANDING_DIR / "logo.png"))
+
+
 def toolbar_icon(name):
     path = Path(__file__).parent / "assets" / "icons" / (name + ".svg")
     svg = path.read_bytes().replace(b"currentColor", b"#385475")

@@ -54,7 +54,7 @@ powershell -ExecutionPolicy Bypass -File .\setup-windows.ps1
 
 工具栏图标来自 [Lucide](https://lucide.dev/icons/)，许可文件位于 `src/tifviewer/assets/icons/LICENSE.txt`。
 
-## 开源许可
+## 许可证
 
 本项目采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)。该许可允许一般使用、修改和分发，并将 Anthropic 及条款定义的关联方排除在授权范围之外。许可原文来自 [The Shop 的 MITNC-1.0](https://github.com/the-shop/mitnc/blob/c60939f0d38bcd3368c16680de33d2cf96adb87a/LICENSE)。第三方图标的许可见 `src/tifviewer/assets/icons/LICENSE.txt`，其他依赖遵循各自的许可。
 
@@ -95,3 +95,25 @@ Start-Process .\dist\TIFViewer\TIFViewer.exe -ArgumentList '--self-test "C:\图�
 ```
 
 自检覆盖显示、图标、PDF 和 TIFF 合并。发布便携版前应检查所捆绑的 Qt、PySide6、libvips、LibTIFF 等第三方组件的许可及再分发要求。项目自身的许可见 LICENSE。
+
+### 精简便携版与 ZIP
+
+运行 `powershell -ExecutionPolicy Bypass -File .\tools\build-windows.ps1 -Zip` 可同时生成 `dist\TIFViewer-portable.zip`。解压后运行文件夹内的 EXE。
+
+打包仅保留当前界面使用的 Qt 插件和 tiffcp 所需的 DLL。开发版环境不受裁剪影响。本机测得解压后约 101 MB，ZIP 约 44 MB，具体大小随依赖版本变化。
+
+## 1.0 发布与安装
+
+- 便携版解压后运行 `TIFViewer.exe`，保留同目录的 `_internal` 文件夹。
+- 安装版支持当前 Windows 用户安装、开始菜单快捷方式及可选桌面快捷方式。卸载仅删除安装清单中的文件。
+- 程序适用于 Windows x64。安装包和便携版未进行代码签名，Windows 可能显示未知发布者提示。
+- 自有代码许可见 [LICENSE](LICENSE)，第三方许可和源码地址见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+从源码重新构建测试、ZIP 和安装包
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\setup-windows.ps1
+powershell -ExecutionPolicy Bypass -File .\tools\build-release.ps1
+```
+
+结果位于 `dist`。详细发布检查见 [RELEASE.md](RELEASE.md)。

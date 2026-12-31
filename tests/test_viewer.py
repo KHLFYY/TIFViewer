@@ -437,3 +437,39 @@ def test_pan_reuses_overscan_cache(app, tmp_path):
     view.viewport().update()
     wait_until(app, lambda: item._cache_key != key)
     window.close()
+
+def test_branding_and_empty_logo(app, tmp_path):
+    import pyvips
+    from tifviewer.main import application_icon
+    icon = application_icon()
+    assert not icon.isNull()
+    assert (32, 32) in [(s.width(), s.height()) for s in icon.availableSizes()]
+    window = MainWindow()
+    window.show()
+    app.processEvents()
+    view = window.image_view
+    assert view.empty_logo.isVisible()
+    window.resize(1000, 700)
+    app.processEvents()
+    assert view.empty_logo.geometry().right() < view.viewport().width()
+    assert view.empty_logo.geometry().bottom() < view.viewport().height()
+    path = tmp_path / "logo-test.tif"
+    (pyvips.Image.black(200, 100) + 255).cast("uchar").tiffsave(str(path))
+    window.load_file(str(path))
+    wait_until(app, lambda: view.image_item is not None)
+    assert view.empty_logo.isHidden()
+    view.clear_image()
+    assert view.empty_logo.isVisible()
+    window.close()
+
+def test_empty_logo_opens_file_dialog(app, monkeypatch):
+    import tifviewer.main as viewer
+    calls = []
+    monkeypatch.setattr(viewer.QFileDialog, "getOpenFileName",
+                        lambda *args: (calls.append(args) or ("", "")))
+    window = MainWindow()
+    window.show()
+    app.processEvents()
+    QTest.mouseClick(window.image_view.empty_logo, Qt.MouseButton.LeftButton)
+    assert len(calls) == 1
+    window.close()
