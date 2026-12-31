@@ -1,4 +1,4 @@
-# TIFViewer 1.0 发布记录
+# TIFViewer 发布记录
 
 ## 构建
 
@@ -27,3 +27,9 @@ NSIS 3.11 由构建脚本从 Tauri 的 NSIS 镜像下载，并以 NSIS 原始发
 ## 许可
 
 自有代码和第三方组件使用各自的许可。源码链接、版本及许可资料见 THIRD_PARTY_NOTICES.md 和 third_party/licenses。再分发时须保留第三方权利，并按适用的 LGPL 等条款提供对应源码、构建资料及替换库的能力。
+
+## 1.1 安装包优化
+
+- 安装后自动创建桌面快捷方式，卸载时移除。
+- 安装许可页说明 The Shop 为许可模板的原始署名，软件作者为 Zhao Guihang/KHLFYY。
+- 更新 Windows 文件版本与安装包版本。

@@ -102,10 +102,10 @@ Start-Process .\dist\TIFViewer\TIFViewer.exe -ArgumentList '--self-test "C:\图�
 
 打包仅保留当前界面使用的 Qt 插件和 tiffcp 所需的 DLL。开发版环境不受裁剪影响。本机测得解压后约 101 MB，ZIP 约 44 MB，具体大小随依赖版本变化。
 
-## 1.0 发布与安装
+## 1.1 发布与安装
 
 - 便携版解压后运行 `TIFViewer.exe`，保留同目录的 `_internal` 文件夹。
-- 安装版支持当前 Windows 用户安装、开始菜单快捷方式及可选桌面快捷方式。卸载仅删除安装清单中的文件。
+- 安装版支持当前 Windows 用户安装，自动创建开始菜单和桌面快捷方式。卸载仅删除安装清单中的文件。
 - 程序适用于 Windows x64。安装包和便携版未进行代码签名，Windows 可能显示未知发布者提示。
 - 自有代码许可见 [LICENSE](LICENSE)，第三方许可和源码地址见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 

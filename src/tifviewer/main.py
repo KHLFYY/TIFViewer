@@ -25,7 +25,7 @@ else:
     from ui_style import APP_STYLE, toolbar_icon, application_icon, logo_pixmap
     from region_view import RegionDrawingItem
 
-APP_VERSION = "1.0"
+APP_VERSION = "1.1"
 LAST_UPDATED = "2026-12-31"
 
 

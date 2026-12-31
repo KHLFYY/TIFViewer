@@ -10,7 +10,7 @@ InstallDirRegKey HKCU "Software\TIFViewer" "InstallDir"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 SetCompressorDictSize 32
-VIProductVersion "1.0.0.0"
+VIProductVersion "1.1.0.0"
 VIAddVersionKey "ProductName" "TIFViewer"
 VIAddVersionKey "FileDescription" "TIFViewer Setup"
 VIAddVersionKey "FileVersion" "${APP_VERSION}"
@@ -34,6 +34,13 @@ UninstallIcon "${ICON_FILE}"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
 Var TestMode
+Var ShortcutFolder
+
+Function CreateDesktopLink
+  ClearErrors
+  CreateShortcut "$ShortcutFolder\TIFViewer.lnk" "$INSTDIR\TIFViewer.exe" "" "$INSTDIR\TIFViewer.exe" 0
+FunctionEnd
+
 Function .onInit
   StrCpy $TestMode 0
   ${GetParameters} $R0
@@ -72,6 +79,9 @@ Section "TIFViewer" SEC_MAIN
   ${If} $TestMode == 1
     FileOpen $0 "$INSTDIR\.tifviewer-test" w
     FileClose $0
+    ; Test installs use an isolated folder instead of the real desktop.
+    StrCpy $ShortcutFolder "$INSTDIR"
+    Call CreateDesktopLink
   ${Else}
     WriteRegStr HKCU "Software\TIFViewer" "InstallDir" "$INSTDIR"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\TIFViewer" "DisplayName" "TIFViewer"
@@ -84,13 +94,13 @@ Section "TIFViewer" SEC_MAIN
     CreateDirectory "$SMPROGRAMS\TIFViewer"
     CreateShortcut "$SMPROGRAMS\TIFViewer\TIFViewer.lnk" "$INSTDIR\TIFViewer.exe"
     CreateShortcut "$SMPROGRAMS\TIFViewer\卸载.lnk" "$INSTDIR\Uninstall.exe"
-  ${EndIf}
-SectionEnd
-
-Section /o "创建桌面快捷方式" SEC_DESKTOP
-  ${If} $TestMode != 1
-    CreateShortcut "$DESKTOP\TIFViewer.lnk" "$INSTDIR\TIFViewer.exe"
-    WriteRegDWORD HKCU "Software\TIFViewer" "DesktopShortcut" 1
+    StrCpy $ShortcutFolder "$DESKTOP"
+    Call CreateDesktopLink
+    ${IfNot} ${Errors}
+      WriteRegDWORD HKCU "Software\TIFViewer" "DesktopShortcut" 1
+    ${Else}
+      MessageBox MB_ICONEXCLAMATION "无法创建桌面快捷方式，可从开始菜单启动 TIFViewer。" /SD IDOK
+    ${EndIf}
   ${EndIf}
 SectionEnd
 
@@ -107,6 +117,8 @@ Section "Uninstall"
     DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\TIFViewer"
     DeleteRegKey HKCU "Software\TIFViewer"
   test_uninstall:
+    IfFileExists "$INSTDIR\.tifviewer-test" 0 +2
+      Delete "$INSTDIR\TIFViewer.lnk"
     Delete "$INSTDIR\.tifviewer-test"
     Delete "$INSTDIR\.tifviewer-install"
     !include "${BUILD_DIR}\uninstall-files.nsh"

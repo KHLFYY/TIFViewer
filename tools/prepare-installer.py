@@ -24,4 +24,7 @@ version = re.search(r'^APP_VERSION = "([0-9.]+)"', source, re.M).group(1)
 print(f"Prepared {len(files)} files for uninstall, version {version}")
 
 # NSIS Unicode license pages recognize UTF-16 with a BOM.
-(build / "license.txt").write_text((root / "LICENSE").read_text(encoding="utf-8-sig"), encoding="utf-16")
+notice = ("TIFViewer 作者：Zhao Guihang/KHLFYY\n"
+          "The Shop 是 MIT + NO CLAUDE 许可模板的原始署名。\n"
+          "以下保留许可原文及版权声明。\n\n")
+(build / "license.txt").write_text(notice + (root / "LICENSE").read_text(encoding="utf-8-sig"), encoding="utf-16")
