@@ -5,9 +5,25 @@ import shutil
 import subprocess
 import uuid
 import json
+import math
 from pathlib import Path
 
 import pyvips
+
+if __package__:
+    from .drag_bridge import PageDragBridge
+    from .print_support import physical_size_mm, page_layout, draw_print_page
+else:
+    from drag_bridge import PageDragBridge
+    from print_support import physical_size_mm, page_layout, draw_print_page
+
+def find_tiffcp():
+    """Find the project-local Windows TIFF tools or a system installation."""
+    project_root = Path(__file__).resolve().parents[2]
+    local_tool = project_root / ".tools" / "tiff" / "Library" / "bin" / "tiffcp.exe"
+    if local_tool.is_file():
+        return str(local_tool)
+    return shutil.which("tiffcp")
 
 from PySide6.QtCore import (
     Qt,
@@ -18,6 +34,7 @@ from PySide6.QtCore import (
     QSize,
     QMimeData,
     QRectF,
+    QTimer,
 )
 from PySide6.QtGui import (
     QAction,
@@ -27,14 +44,15 @@ from PySide6.QtGui import (
     QIcon,
     QColor,
     QKeySequence,
+    QPageLayout,
 )
-from PySide6.QtPrintSupport import QPrintDialog, QPrinter
+from PySide6.QtPrintSupport import QPrinter, QPrintDialog, QPageSetupDialog
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
     QGraphicsScene,
+    QGraphicsItem,
     QGraphicsView,
-    QGraphicsPixmapItem,
     QLabel,
     QListWidget,
     QListWidgetItem,
@@ -331,7 +349,7 @@ class MergeWorker(QRunnable):
         temporary_filename = None
 
         try:
-            executable = shutil.which("tiffcp")
+            executable = find_tiffcp()
 
             if executable is None:
                 raise RuntimeError(
@@ -431,22 +449,203 @@ class MergeWorker(QRunnable):
 
 
 class PageListWidget(QListWidget):
-
     PAGE_MIME_TYPE = "application/x-tifviewer-pages+json"
+    reorder_requested = Signal(list, int)
 
     def __init__(self, parent=None):
-
         super().__init__(parent)
-        self._selection_anchor_row = -1
+        self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.setSelectionRectVisible(False)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.NoDragDrop)
+        self._press_position = None
+        self._blank_press = False
+        self._dragging = False
+        self._drag_rows = []
+        self._drag_position = None
+        self._drop_row = None
+        self.drag_bridge = None
+        self._scroll_timer = QTimer(self)
+        self._scroll_timer.setInterval(40)
+        self._scroll_timer.timeout.connect(self._scroll_during_drag)
 
-        self.setSelectionMode(
-            QAbstractItemView.SelectionMode.ExtendedSelection
-        )
+    def mousePressEvent(self, event):
+        self._press_position = None
+        self._blank_press = False
+        if event.button() != Qt.MouseButton.LeftButton:
+            super().mousePressEvent(event)
+            return
+        index = self.indexAt(event.position().toPoint())
+        if not index.isValid():
+            self._blank_press = True
+            self.clearSelection()
+            event.accept()
+            return
+        item = self.item(index.row())
+        preserve = item.isSelected() and len(self.selectedItems()) > 1 and not event.modifiers()
+        if not preserve:
+            super().mousePressEvent(event)
+        self._press_position = event.position().toPoint()
+        event.accept()
+
+    def mouseMoveEvent(self, event):
+        if self._blank_press:
+            event.accept()
+            return
+        if self._press_position is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            position = event.position().toPoint()
+            if not self._dragging:
+                distance = (position - self._press_position).manhattanLength()
+                if distance >= QApplication.startDragDistance():
+                    self._drag_rows = sorted(self.row(item) for item in self.selectedItems())
+                    self._dragging = bool(self._drag_rows)
+                    if self._dragging:
+                        self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
+                        self._scroll_timer.start()
+            if self._dragging:
+                self._drag_position = position
+                if self.viewport().rect().contains(position):
+                    self._drop_row = self._insertion_row(position)
+                    if self.drag_bridge:
+                        self.drag_bridge.leave()
+                else:
+                    self._drop_row = None
+                    if self.drag_bridge:
+                        self.drag_bridge.hover(event.globalPosition().toPoint())
+                self.viewport().update()
+            event.accept()
+            return
+        if event.buttons() & Qt.MouseButton.LeftButton:
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            if self._dragging:
+                rows = list(self._drag_rows)
+                position = event.position().toPoint()
+                local = self.viewport().rect().contains(position)
+                boundary = self._insertion_row(position) if local else None
+                if not local and self.drag_bridge:
+                    self.drag_bridge.drop(event.globalPosition().toPoint(), rows)
+                self._reset_drag()
+                self.setState(QAbstractItemView.State.NoState)
+                event.accept()
+                if local:
+                    self.reorder_requested.emit(rows, boundary)
+                return
+            self._press_position = None
+            if self._blank_press:
+                self._blank_press = False
+                event.accept()
+                return
+        super().mouseReleaseEvent(event)
+
+    def _reset_drag(self):
+        if self.drag_bridge:
+            self.drag_bridge.leave()
+        self._scroll_timer.stop()
+        self._press_position = None
+        self._dragging = False
+        self._drag_rows = []
+        self._drag_position = None
+        self._drop_row = None
+        self.viewport().unsetCursor()
+        self.viewport().update()
+
+    def _insertion_row(self, position):
+        index = self.indexAt(position)
+        if index.isValid():
+            rect = self.visualRect(index)
+            return index.row() + int(position.y() >= rect.center().y())
+        for row in range(self.count()):
+            rect = self.visualItemRect(self.item(row))
+            if rect.isValid() and position.y() < rect.center().y():
+                return row
+        return self.count()
+
+    def _scroll_during_drag(self):
+        if not self._dragging or self._drag_position is None:
+            return
+        if not self.viewport().rect().contains(self._drag_position):
+            if self.drag_bridge:
+                self.drag_bridge.hover(self.viewport().mapToGlobal(self._drag_position))
+            return
+        y = self._drag_position.y()
+        bar = self.verticalScrollBar()
+        if y < 32:
+            bar.setValue(bar.value() - 16)
+        elif y > self.viewport().height() - 32:
+            bar.setValue(bar.value() + 16)
+        else:
+            return
+        self._drop_row = self._insertion_row(self._drag_position)
+        self.viewport().update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self._drop_row is None or not self.count():
+            return
+        row = min(self._drop_row, self.count() - 1)
+        rect = self.visualItemRect(self.item(row))
+        y = rect.top() if self._drop_row < self.count() else rect.bottom()
+        painter = QPainter(self.viewport())
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#2878d0"))
+        painter.drawRect(4, y - 2, self.viewport().width() - 8, 4)
+        painter.end()
 
 
 # ============================================================
 # Image display area
 # ============================================================
+
+class DrawingItem(QGraphicsItem):
+    """Resample the visible image at the current display scale."""
+
+    def __init__(self, image):
+        super().__init__()
+        self.image = image
+        self._render_key = None
+        self._render_image = None
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemUsesExtendedStyleOption)
+
+    def boundingRect(self):
+        return QRectF(0, 0, self.image.width(), self.image.height())
+
+    def paint(self, painter, option, widget=None):
+        transform = painter.deviceTransform()
+        scale = math.hypot(transform.m11(), transform.m12())
+        if scale <= 0:
+            return
+
+        painter.save()
+        try:
+            if scale >= 1:
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+                painter.drawImage(self.boundingRect(), self.image)
+                return
+
+            # Decode no new TIFF data. Area-resample only the visible source
+            # pixels at the exact current scale, including fractional zoom.
+            rect = option.exposedRect.intersected(self.boundingRect()).toAlignedRect()
+            if rect.isEmpty():
+                return
+            width = max(1, round(rect.width() * scale))
+            height = max(1, round(rect.height() * scale))
+            key = (rect.x(), rect.y(), rect.width(), rect.height(), width, height)
+            if key != self._render_key:
+                self._render_image = self.image.copy(rect).scaled(
+                    width, height,
+                    Qt.AspectRatioMode.IgnoreAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                self._render_key = key
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            painter.drawImage(QRectF(rect), self._render_image)
+        finally:
+            painter.restore()
+
 
 class ImageView(QGraphicsView):
 
@@ -454,7 +653,6 @@ class ImageView(QGraphicsView):
 
     MIN_ZOOM = 0.05
     MAX_ZOOM = 16.0
-    SMOOTH_ZOOM_LIMIT = 0.90
     WHEEL_ZOOM_FACTOR = 1.15
 
     def __init__(self, parent=None):
@@ -501,11 +699,11 @@ class ImageView(QGraphicsView):
 
         self.image_item = None
 
-    def set_image(self, pixmap):
+    def set_image(self, image):
 
         self.scene.clear()
 
-        self.image_item = QGraphicsPixmapItem(pixmap)
+        self.image_item = DrawingItem(image)
 
         self.scene.addItem(self.image_item)
 
@@ -549,17 +747,7 @@ class ImageView(QGraphicsView):
             return
 
         zoom = self.transform().m11()
-        smooth = zoom <= self.SMOOTH_ZOOM_LIMIT
-        mode = (
-            Qt.TransformationMode.SmoothTransformation
-            if smooth
-            else Qt.TransformationMode.FastTransformation
-        )
-        self.image_item.setTransformationMode(mode)
-        self.setRenderHint(
-            QPainter.RenderHint.SmoothPixmapTransform,
-            smooth,
-        )
+        self.image_item.update()
         self.zoom_changed.emit(zoom)
 
     def wheelEvent(self, event):
@@ -669,6 +857,7 @@ class MainWindow(QMainWindow):
         self.current_page = -1
 
         self.current_image_size = None
+        self.print_layout_override = None
 
         # The editable page sequence can reference pages in one or more files.
         self.pages = []
@@ -698,6 +887,12 @@ class MainWindow(QMainWindow):
         self.thumbnail_failed = 0
 
         self._create_ui()
+        self.drag_bridge = PageDragBridge(
+            self, self.page_list,
+            lambda rows: [self.pages[row] for row in rows if 0 <= row < len(self.pages)],
+            self.receive_external_pages,
+        )
+        self.page_list.drag_bridge = self.drag_bridge
 
         self._create_actions()
 
@@ -760,6 +955,7 @@ class MainWindow(QMainWindow):
 
         self.page_list.setSpacing(6)
 
+
         self.page_list.setWordWrap(False)
 
         self.page_list.setHorizontalScrollBarPolicy(
@@ -769,6 +965,7 @@ class MainWindow(QMainWindow):
         self.page_list.currentRowChanged.connect(
             self.load_page
         )
+        self.page_list.reorder_requested.connect(self.reorder_pages)
 
         self.page_list.setContextMenuPolicy(
             Qt.ContextMenuPolicy.CustomContextMenu
@@ -827,6 +1024,12 @@ class MainWindow(QMainWindow):
             self.image_view.fit_to_window
         )
 
+        self.actual_size_action = QAction("100%", self)
+        self.actual_size_action.setShortcut("Ctrl+1")
+        self.actual_size_action.triggered.connect(
+            self.image_view.show_actual_size
+        )
+
         self.merge_action = QAction(
             "合并 TIF",
             self,
@@ -837,10 +1040,10 @@ class MainWindow(QMainWindow):
         )
 
         self.print_action = QAction("打印", self)
-        self.print_action.setShortcut(
-            QKeySequence(QKeySequence.StandardKey.Print)
-        )
+        self.print_action.setShortcut(QKeySequence(QKeySequence.StandardKey.Print))
         self.print_action.triggered.connect(self.print_pages)
+        self.page_setup_action = QAction("页面设置", self)
+        self.page_setup_action.triggered.connect(self.setup_print_page)
 
         self.copy_pages_action = QAction("复制页面", self)
         self.copy_pages_action.setShortcut(
@@ -910,6 +1113,7 @@ class MainWindow(QMainWindow):
         toolbar.addAction(self.print_action)
         toolbar.addSeparator()
         toolbar.addAction(self.fit_action)
+        toolbar.addAction(self.actual_size_action)
 
 
     # --------------------------------------------------------
@@ -923,6 +1127,7 @@ class MainWindow(QMainWindow):
         file_menu.addAction(self.open_action)
 
         file_menu.addAction(self.merge_action)
+        file_menu.addAction(self.page_setup_action)
         file_menu.addAction(self.print_action)
 
         file_menu.addAction(self.save_sequence_action)
@@ -933,6 +1138,10 @@ class MainWindow(QMainWindow):
         edit_menu.addAction(self.paste_pages_action)
         edit_menu.addAction(self.select_all_pages_action)
         edit_menu.addAction(self.delete_pages_action)
+
+        view_menu = self.menuBar().addMenu("视图")
+        view_menu.addAction(self.fit_action)
+        view_menu.addAction(self.actual_size_action)
 
     # --------------------------------------------------------
     # Editable page sequence and page clipboard
@@ -1022,6 +1231,43 @@ class MainWindow(QMainWindow):
         if len(self.page_undo_stack) > 50:
             self.page_undo_stack.pop(0)
         self.undo_pages_action.setEnabled(True)
+
+    def reorder_pages(self, rows, insertion_row):
+        """Move selected rows to a boundary in the original page sequence."""
+        rows = sorted({row for row in rows if 0 <= row < len(self.pages)})
+        if not rows:
+            return
+        insertion_row = max(0, min(insertion_row, len(self.pages)))
+        selected = set(rows)
+        order = [row for row in range(len(self.pages)) if row not in selected]
+        destination = insertion_row - sum(row < insertion_row for row in rows)
+        order[destination:destination] = rows
+        if order == list(range(len(self.pages))):
+            return
+        self._push_page_undo_state()
+        self._apply_page_sequence([self.pages[row] for row in order], destination)
+        self.page_list.blockSignals(True)
+        self.page_list.clearSelection()
+        for row in range(destination, destination + len(rows)):
+            self.page_list.item(row).setSelected(True)
+        self.page_list.blockSignals(False)
+
+    def receive_external_pages(self, pages, boundary):
+        try:
+            pages = self._validate_page_references(pages)
+        except (ValueError, KeyError, TypeError, OSError) as error:
+            QMessageBox.warning(self, "无法插入页面", str(error))
+            return
+        self._push_page_undo_state()
+        updated = list(self.pages)
+        boundary = max(0, min(boundary, len(updated)))
+        updated[boundary:boundary] = pages
+        self._apply_page_sequence(updated, boundary)
+        self.page_list.blockSignals(True)
+        self.page_list.clearSelection()
+        for row in range(boundary, boundary + len(pages)):
+            self.page_list.item(row).setSelected(True)
+        self.page_list.blockSignals(False)
 
     def undo_page_edit(self):
 
@@ -1171,8 +1417,8 @@ class MainWindow(QMainWindow):
 
         if self.sequence_modified:
             box = QMessageBox(self)
-            box.setWindowTitle("未保存的页面调整")
-            box.setText("页面调整尚未保存。请选择如何处理后再退出。")
+            box.setWindowTitle("未保存的调整")
+            box.setText("是否保存调整？")
             save_button = box.addButton(
                 "另存",
                 QMessageBox.ButtonRole.AcceptRole,
@@ -1206,6 +1452,113 @@ class MainWindow(QMainWindow):
         self.thumbnail_workers.clear()
 
         event.accept()
+        self.drag_bridge.close()
+
+    def _print_page_info(self, index):
+        page = self.pages[index]
+        image = pyvips.Image.new_from_file(
+            page["filename"], page=page["source_page"], n=1, access="random"
+        )
+        size = physical_size_mm(
+            page["filename"], page["source_page"], image.width, image.height
+        )
+        return size, page_layout(size, image.width, image.height)
+
+    def _make_printer(self):
+        printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+        printer.setDocName(Path(self.current_file or "TIFViewer").stem)
+        _, layout = self._print_page_info(max(0, self.current_page))
+        self._set_printer_layout(printer, self.print_layout_override or layout)
+        return printer
+
+    def _set_printer_layout(self, printer, layout):
+        # Windows drivers may reject a whole layout with zero margins.
+        # Set the paper and orientation separately to preserve driver margins.
+        if not printer.setPageSize(layout.pageSize()):
+            raise RuntimeError("打印机不支持此纸张尺寸，请在页面设置中选择其他尺寸。")
+        if not printer.setPageOrientation(layout.orientation()):
+            raise RuntimeError("无法设置纸张方向。")
+        if self.print_layout_override is not None:
+            printer.setPageMargins(layout.margins(), layout.units())
+
+    def setup_print_page(self):
+        if not self.pages:
+            QMessageBox.information(self, "没有页面", "请先打开 TIF 文件。")
+            return
+        try:
+            printer = self._make_printer()
+            dialog = QPageSetupDialog(printer, self)
+            if dialog.exec() == QPageSetupDialog.DialogCode.Accepted:
+                self.print_layout_override = QPageLayout(printer.pageLayout())
+        except Exception as error:
+            QMessageBox.warning(self, "页面设置失败", str(error))
+
+    def print_pages(self):
+        if not self.pages:
+            QMessageBox.information(self, "没有页面", "请先打开 TIF 文件。")
+            return
+        painter = QPainter()
+        try:
+            printer = self._make_printer()
+            initial = QPageLayout(printer.pageLayout())
+            dialog = QPrintDialog(printer, self)
+            dialog.setWindowTitle("打印 TIF")
+            dialog.setMinMax(1, len(self.pages))
+            dialog.setOption(QPrintDialog.PrintDialogOption.PrintPageRange, True)
+            dialog.setOption(QPrintDialog.PrintDialogOption.PrintCurrentPage, True)
+            dialog.setOption(QPrintDialog.PrintDialogOption.PrintSelection,
+                             bool(self.page_list.selectedItems()))
+            printer.setPrintRange(QPrinter.PrintRange.AllPages)
+            if dialog.exec() != QPrintDialog.DialogCode.Accepted:
+                return
+            mode = printer.printRange()
+            if mode == QPrinter.PrintRange.CurrentPage:
+                indexes = [max(0, self.current_page)]
+            elif mode == QPrinter.PrintRange.Selection:
+                indexes = sorted(self.page_list.row(i) for i in self.page_list.selectedItems())
+            elif mode == QPrinter.PrintRange.PageRange:
+                indexes = list(range(max(1, printer.fromPage()) - 1,
+                                     min(len(self.pages), printer.toPage())))
+            else:
+                indexes = list(range(len(self.pages)))
+            if not indexes:
+                return
+
+            def layout_key(layout):
+                rect = layout.fullRect(QPageLayout.Unit.Millimeter)
+                return (round(rect.width(), 2), round(rect.height(), 2))
+
+            # Preserve the user's selected paper and orientation. When unchanged,
+            # use each source page's physical size for mixed-size documents.
+            auto_size = (self.print_layout_override is None and
+                         layout_key(printer.pageLayout()) == layout_key(initial))
+            first_size, first_layout = self._print_page_info(indexes[0])
+            if auto_size:
+                self._set_printer_layout(printer, first_layout)
+            printer.setFullPage(True)
+            if not painter.begin(printer):
+                raise RuntimeError("无法启动打印任务。")
+            for output_index, index in enumerate(indexes):
+                size, layout = (first_size, first_layout) if output_index == 0 else self._print_page_info(index)
+                if output_index:
+                    if auto_size:
+                        self._set_printer_layout(printer, layout)
+                    if not printer.newPage():
+                        raise RuntimeError("无法创建下一张打印页面。")
+                page = self.pages[index]
+                image = pyvips.Image.new_from_file(
+                    page["filename"], page=page["source_page"], n=1, access="random"
+                )
+                image, image_format = prepare_image(image)
+                qimage = create_qimage(image.width, image.height, image_format,
+                                       image.write_to_memory())
+                draw_print_page(printer, painter, qimage, size,
+                                self.print_layout_override)
+        except Exception as error:
+            QMessageBox.critical(self, "打印失败", str(error))
+        finally:
+            if painter.isActive():
+                painter.end()
 
     def save_page_sequence(self):
 
@@ -1445,110 +1798,6 @@ class MainWindow(QMainWindow):
             error,
         )
 
-    def print_pages(self):
-
-        if not self.pages:
-            QMessageBox.information(
-                self,
-                "没有页面",
-                "当前没有可打印的页面。",
-            )
-            return
-
-        printer = QPrinter(QPrinter.PrinterMode.HighResolution)
-        printer.setDocName("TIFViewer")
-        printer.setFromTo(1, len(self.pages))
-        printer.setPrintRange(QPrinter.PrintRange.AllPages)
-
-        dialog = QPrintDialog(printer, self)
-        dialog.setWindowTitle("打印 TIF 页面")
-        dialog.setOption(
-            QPrintDialog.PrintDialogOption.PrintPageRange,
-            True,
-        )
-        dialog.setOption(
-            QPrintDialog.PrintDialogOption.PrintCurrentPage,
-            True,
-        )
-        has_selection = bool(self.page_list.selectedItems())
-        dialog.setOption(
-            QPrintDialog.PrintDialogOption.PrintSelection,
-            has_selection,
-        )
-
-        if dialog.exec() != QPrintDialog.DialogCode.Accepted:
-            return
-
-        print_range = printer.printRange()
-        if print_range == QPrinter.PrintRange.CurrentPage:
-            page_indexes = [self.current_page]
-        elif print_range == QPrinter.PrintRange.Selection:
-            page_indexes = sorted(
-                self.page_list.row(item)
-                for item in self.page_list.selectedItems()
-            )
-        elif print_range == QPrinter.PrintRange.PageRange:
-            first = max(1, printer.fromPage())
-            last = min(len(self.pages), printer.toPage())
-            page_indexes = list(range(first - 1, last))
-        else:
-            page_indexes = list(range(len(self.pages)))
-
-        if not page_indexes:
-            return
-
-        painter = QPainter()
-        try:
-            if not painter.begin(printer):
-                raise RuntimeError("无法启动打印任务。")
-
-            printable_area = QRectF(
-                printer.pageRect(QPrinter.Unit.DevicePixel)
-            )
-
-            for output_index, page_index in enumerate(page_indexes):
-                if output_index and not printer.newPage():
-                    raise RuntimeError("无法创建下一张打印页面。")
-
-                page_ref = self.pages[page_index]
-                image = pyvips.Image.new_from_file(
-                    page_ref["filename"],
-                    page=page_ref["source_page"],
-                    n=1,
-                    access="random",
-                )
-                image, image_format = prepare_image(image)
-                qimage = create_qimage(
-                    image.width,
-                    image.height,
-                    image_format,
-                    image.write_to_memory(),
-                )
-
-                scale = min(
-                    printable_area.width() / qimage.width(),
-                    printable_area.height() / qimage.height(),
-                )
-                target_width = qimage.width() * scale
-                target_height = qimage.height() * scale
-                target = QRectF(
-                    printable_area.center().x() - target_width / 2,
-                    printable_area.center().y() - target_height / 2,
-                    target_width,
-                    target_height,
-                )
-                painter.drawImage(target, qimage)
-
-        except Exception as error:
-            QMessageBox.critical(self, "打印失败", str(error))
-        finally:
-            if painter.isActive():
-                painter.end()
-
-    # --------------------------------------------------------
-    # Open TIF
-    # --------------------------------------------------------
-
     def open_file(self):
 
         filename, _ = QFileDialog.getOpenFileName(
@@ -1625,6 +1874,7 @@ class MainWindow(QMainWindow):
         self.load_token += 1
 
         self.current_file = str(path)
+        self.print_layout_override = None
 
         self.sequence_modified = False
         self.page_undo_stack.clear()
@@ -1866,9 +2116,7 @@ class MainWindow(QMainWindow):
                 pixel_data,
             )
 
-            pixmap = QPixmap.fromImage(image)
-
-            self.image_view.set_image(pixmap)
+            self.image_view.set_image(image)
 
             self._update_status(
                 width,
@@ -1958,6 +2206,9 @@ def main():
     window = MainWindow()
 
     window.show()
+
+    if len(sys.argv) > 1:
+        window.load_file(sys.argv[1])
 
     sys.exit(app.exec())
 
