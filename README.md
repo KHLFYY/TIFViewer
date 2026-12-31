@@ -77,3 +77,21 @@ Windows 本机使用 `tools/benchmark_viewer.py` 对独立进程进行测量。�
 ```
 
 打印和 PDF 导出仍按原始页面分辨率处理，峰值内存可能高于查看时。部分压缩 TIFF 的区域读取也可能需要解码较大范围。
+
+## Windows 便携版
+
+先运行 `setup-windows.ps1` 安装运行环境和 LibTIFF，再执行
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tools\build-windows.ps1
+```
+
+生成的 `dist\TIFViewer\TIFViewer.exe` 可在 Windows 64 位环境运行。移动时请复制整个 `dist\TIFViewer` 文件夹。打包产物不纳入 Git。当前 EXE 未进行代码签名。
+
+可使用打包后的程序执行自检，报告写入指定路径
+
+```powershell
+Start-Process .\dist\TIFViewer\TIFViewer.exe -ArgumentList '--self-test "C:\图纸\sample.tif" "C:\Temp\report.json"' -Wait
+```
+
+自检覆盖显示、图标、PDF 和 TIFF 合并。发布便携版前应检查所捆绑的 Qt、PySide6、libvips、LibTIFF 等第三方组件的许可及再分发要求。项目自身的许可见 LICENSE。

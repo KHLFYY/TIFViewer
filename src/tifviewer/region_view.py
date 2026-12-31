@@ -1,4 +1,5 @@
 """Asynchronous, viewport-sized TIFF rendering with libvips."""
+import math
 from threading import Event
 
 from PySide6.QtCore import QObject, QRunnable, QRectF, Qt, Signal, Slot
@@ -70,12 +71,38 @@ class RegionDrawingItem(QGraphicsObject):
         scale = (transform.m11() ** 2 + transform.m12() ** 2) ** 0.5
         if scale <= 0:
             return
-        rect = option.exposedRect.intersected(self.boundingRect()).toAlignedRect()
-        if rect.isEmpty():
+        bounds = self.boundingRect()
+        # Use the whole viewport rather than the dirty paint rectangle. This
+        # keeps the cache stable during scrolling and partial repaints.
+        views = self.scene().views() if self.scene() else []
+        view = next((v for v in views if v.viewport() is widget), views[0] if views else None)
+        if view is not None:
+            scene_rect = view.mapToScene(view.viewport().rect()).boundingRect()
+            visible = self.mapFromScene(scene_rect).boundingRect().intersected(bounds)
+        else:
+            visible = option.exposedRect.intersected(bounds)
+        if visible.isEmpty():
             return
-        # Native pixels suffice at 100% and above. At smaller scales render
-        # at the current display resolution to preserve thin-line coverage.
+
         ratio = min(scale, 1.0)
+        # Up to 30% extra on each side. Limit extra pixels on very large
+        # displays while always retaining the full visible area.
+        visible_pixels = visible.width() * visible.height() * ratio * ratio
+        factor = min(1.6, max(1.0, math.sqrt(16_000_000 / max(1, visible_pixels))))
+        margin = (factor - 1.0) / 2
+        guard = margin * 0.4
+        needed = visible.adjusted(-visible.width() * guard, -visible.height() * guard,
+                                  visible.width() * guard, visible.height() * guard).intersected(bounds)
+        covered = False
+        if self._cache_key is not None:
+            x, y, w, h, ow, oh = self._cache_key
+            cached_rect = QRectF(x, y, w, h)
+            same_scale = (abs(ow / w - ratio) <= 1 / w and
+                          abs(oh / h - ratio) <= 1 / h)
+            covered = same_scale and cached_rect.contains(needed)
+        rect = visible.adjusted(-visible.width() * margin, -visible.height() * margin,
+                                visible.width() * margin, visible.height() * margin)
+        rect = rect.toAlignedRect().intersected(bounds.toAlignedRect())
         key = (rect.x(), rect.y(), rect.width(), rect.height(),
                max(1, round(rect.width() * ratio)),
                max(1, round(rect.height() * ratio)))
@@ -85,7 +112,7 @@ class RegionDrawingItem(QGraphicsObject):
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
             painter.drawImage(QRectF(x, y, width, height), self._cache)
             painter.restore()
-        if key != self._cache_key and key != self._failed_key and self._worker is None:
+        if not covered and key != self._cache_key and key != self._failed_key and self._worker is None:
             self._worker = RegionRender(self.source, self.image_format, key, self._cancel)
             self._worker.signals.finished.connect(self._render_finished)
             self.pool.start(self._worker, 5)

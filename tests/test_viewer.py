@@ -398,3 +398,42 @@ def test_rapid_page_switch_and_zoom(app):
     window.image_view.fit_to_window()
     wait_until(app, lambda: item._cache_key[2] > item._cache_key[4])
     window.close()
+
+def test_pan_reuses_overscan_cache(app, tmp_path):
+    import pyvips
+    from PySide6.QtCore import QPointF, QRectF
+    path = tmp_path / "pan.tif"
+    (pyvips.Image.black(5000, 4000) + 255).cast("uchar").tiffsave(str(path))
+    window = MainWindow()
+    window.show()
+    window.load_file(str(path))
+    wait_until(app, lambda: window.image_view.image_item is not None)
+    view = window.image_view
+    item = view.image_item
+    view.show_actual_size()
+    view.centerOn(QPointF(2500, 2000))
+    view.viewport().update()
+    def ready():
+        key = item._cache_key
+        visible = view.mapToScene(view.viewport().rect()).boundingRect()
+        return (key is not None and key[4] == key[2] and item._worker is None
+                and QRectF(*key[:4]).contains(visible))
+    wait_until(app, ready)
+    key = item._cache_key
+    visible = view.mapToScene(view.viewport().rect()).boundingRect()
+    cached = QRectF(*key[:4])
+    assert cached.contains(visible)
+    assert cached.width() > visible.width() * 1.3
+    view.centerOn(QPointF(2530, 2020))
+    view.viewport().repaint()
+    for _ in range(10):
+        app.processEvents()
+    assert item._cache_key == key
+    frame = view.viewport().grab().toImage()
+    for x, y in [(10, 10), (frame.width() - 10, 10),
+                 (10, frame.height() - 10), (frame.width() - 10, frame.height() - 10)]:
+        assert frame.pixelColor(x, y).red() > 240
+    view.centerOn(QPointF(3400, 2600))
+    view.viewport().update()
+    wait_until(app, lambda: item._cache_key != key)
+    window.close()

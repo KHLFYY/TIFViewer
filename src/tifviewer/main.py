@@ -31,6 +31,10 @@ LAST_UPDATED = "2026-12-31"
 
 def find_tiffcp():
     """Find the project-local Windows TIFF tools or a system installation."""
+    if getattr(sys, "frozen", False):
+        bundled = Path(sys._MEIPASS) / "tiff" / "bin" / "tiffcp.exe"
+        if bundled.is_file():
+            return str(bundled)
     project_root = Path(__file__).resolve().parents[2]
     local_tool = project_root / ".tools" / "tiff" / "Library" / "bin" / "tiffcp.exe"
     if local_tool.is_file():
@@ -420,6 +424,7 @@ class MergeWorker(QRunnable):
                 capture_output=True,
                 text=True,
                 check=False,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
             )
 
             if result.returncode != 0:

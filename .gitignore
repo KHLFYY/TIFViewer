@@ -226,3 +226,4 @@ __marimo__/
 .DS_Store
 .tools/
 dwg/
+!tools/TIFViewer.spec
