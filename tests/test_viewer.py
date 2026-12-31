@@ -16,7 +16,7 @@ from PySide6.QtCore import Qt, QEvent, QPointF
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QStyleOptionGraphicsItem
 from tifviewer.main import DrawingItem, MainWindow, MergeWorker, find_tiffcp
-from tifviewer.print_support import physical_size_mm, page_layout, draw_print_page
+from tifviewer.print_support import physical_size_mm, page_layout
 from PySide6.QtPrintSupport import QPrinter
 import re
 
@@ -156,12 +156,12 @@ def test_print_physical_size_and_pdf(app, tmp_path):
     output = tmp_path / "a1.pdf"
     printer.setOutputFileName(str(output))
     assert printer.setPageLayout(page_layout(size, 9933, 7016))
-    printer.setFullPage(True)
-    painter = QPainter(printer)
     image = QImage(100, 70, QImage.Format.Format_RGB32)
     image.fill(QColor("white"))
-    draw_print_page(printer, painter, image, size)
-    painter.end()
+    from tifviewer.print_dialog import render_job
+    layout = page_layout(size, 9933, 7016)
+    render_job(printer, [0], lambda i: layout,
+               lambda i: (size, layout, 9933, 7016), lambda i, edge: image, True)
     data = output.read_bytes()
     match = re.search(rb"/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)", data)
     assert match
@@ -169,8 +169,8 @@ def test_print_physical_size_and_pdf(app, tmp_path):
     assert (w, h) == pytest.approx((841, 594), abs=2)
 
 
-def test_print_mixed_sizes(app, tmp_path, monkeypatch):
-    import tifviewer.main as viewer
+def test_print_mixed_sizes(app, tmp_path):
+    from tifviewer.print_dialog import render_job
     paths = [tmp_path / "landscape.tif", tmp_path / "portrait.tif"]
     for path, (w, h) in zip(paths, [(420, 297), (297, 420)]):
         pyvips.Image.black(w, h).tiffsave(str(path), xres=2, yres=2, resunit="inch")
@@ -178,31 +178,63 @@ def test_print_mixed_sizes(app, tmp_path, monkeypatch):
     printer = QPrinter(QPrinter.PrinterMode.HighResolution)
     printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
     printer.setOutputFileName(str(output))
-    original_dialog = viewer.QPrintDialog
-
-    class AcceptedDialog:
-        PrintDialogOption = original_dialog.PrintDialogOption
-        DialogCode = original_dialog.DialogCode
-        def __init__(self, *args): pass
-        def setWindowTitle(self, *args): pass
-        def setMinMax(self, *args): pass
-        def setOption(self, *args): pass
-        def exec(self): return self.DialogCode.Accepted
-
-    monkeypatch.setattr(viewer, "QPrintDialog", AcceptedDialog)
     window = MainWindow()
     window.pages = [{"filename": str(p), "source_page": 0} for p in paths]
-    window.current_page = 0
-    def make_printer():
-        printer.setPageLayout(window._print_page_info(0)[1])
-        return printer
-    monkeypatch.setattr(window, "_make_printer", make_printer)
-    window.print_pages()
+    render_job(printer, [0, 1], lambda i: window._print_page_info(i)[1],
+               window._print_page_info, window._print_image, True)
     boxes = re.findall(rb"/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)", output.read_bytes())
     assert len(boxes) == 2
     sizes = [(float(w) * 25.4 / 72, float(h) * 25.4 / 72) for w, h in boxes]
     assert sizes[0] == pytest.approx((210, 148.5), abs=2)
     assert sizes[1] == pytest.approx((148.5, 210), abs=2)
+    window.close()
+
+
+def test_print_dialog_controls(app):
+    from tifviewer.print_dialog import PrintDialog, layout_key
+    from tifviewer.print_support import page_layout
+    image = QImage(120, 180, QImage.Format.Format_RGB32)
+    image.fill(QColor("white"))
+    info = lambda i: ((210, 297), page_layout((210, 297), 120, 180), 120, 180)
+    dialog = PrintDialog(None, 31, 0, [1, 3], info, lambda i, edge: image)
+    assert len(dialog.indexes) == 31
+    dialog.paper.setCurrentIndex(4)  # A3
+    dialog.orientation.setCurrentIndex(2)
+    assert layout_key(dialog._layout(0)) == (420.0, 297.0)
+    dialog.scope.setCurrentIndex(2)
+    assert dialog.indexes == [1, 3]
+    dialog.next.click()
+    assert dialog.preview_index == 3
+    dialog.scope.setCurrentIndex(3)
+    dialog.ranges.setText("1-3,5")
+    assert dialog.indexes == [0, 1, 2, 4]
+    dialog.ranges.setText("0-99")
+    assert not dialog.print_button.isEnabled()
+    dialog.close()
+
+
+def test_direct_pdf_uses_source_name(app, tmp_path, monkeypatch):
+    import tifviewer.main as viewer
+    from tifviewer.print_dialog import is_virtual_printer
+    source = tmp_path / "drawing.tif"
+    pyvips.Image.black(420, 594).tiffsave(str(source), xres=2, yres=2, resunit="inch")
+    output = tmp_path / "drawing.pdf"
+    seen = []
+    def save_dialog(parent, title, suggested, filters):
+        seen.append(suggested)
+        return str(output), filters
+    monkeypatch.setattr(viewer.QFileDialog, "getSaveFileName", save_dialog)
+    monkeypatch.setattr(viewer.QMessageBox, "critical",
+                        lambda *args: pytest.fail(str(args[-1])))
+    window = MainWindow()
+    window.current_file = str(source)
+    window.pages = [{"filename": str(source), "source_page": 0}] * 2
+    window.convert_to_pdf()
+    assert seen == [str(output)]
+    assert len(re.findall(rb"/Type\s*/Page\b", output.read_bytes())) == 2
+    assert is_virtual_printer("Adobe PDF")
+    assert is_virtual_printer("Microsoft Print to PDF")
+    assert not is_virtual_printer("Brother DCP-1618W Printer")
     window.close()
 
 
@@ -271,3 +303,31 @@ def test_save_mixed_page_references(app, tmp_path):
         actual = pyvips.Image.new_from_file(str(output), page=index, n=1)
         expected = pyvips.Image.new_from_file(str(path), page=page, n=1)
         assert bytes(actual.write_to_memory()) == bytes(expected.write_to_memory())
+
+def test_toolbar_layout_and_shortcuts(app):
+    from PySide6.QtWidgets import QToolBar
+    window = MainWindow()
+    toolbar = window.findChild(QToolBar)
+    actions = toolbar.actions()
+    assert ["|" if action.isSeparator() else action.text() for action in actions] == [
+        "打开", "保存", "|", "打印", "转PDF", "合并", "|",
+        "复制", "粘贴", "删除", "撤销", "|", "适应窗口", "100%",
+    ]
+    assert all(not action.icon().isNull() for action in actions if not action.isSeparator())
+    assert toolbar.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonTextUnderIcon
+    assert window.fit_action.shortcut().toString() == "Ctrl+0"
+    assert window.pdf_action.shortcut().toString() == "Ctrl+Shift+P"
+    assert window.page_list.objectName() == "pageList"
+    window.close()
+
+def test_about_menu(app, monkeypatch):
+    from tifviewer.main import APP_VERSION, LAST_UPDATED, QMessageBox
+    window = MainWindow()
+    assert [a.text() for a in window.menuBar().actions()] == ["文件", "编辑", "视图", "关于"]
+    calls = []
+    monkeypatch.setattr(QMessageBox, "about", lambda *args: calls.append(args))
+    window.about_action.trigger()
+    assert len(calls) == 1
+    assert APP_VERSION in calls[0][2] and LAST_UPDATED in calls[0][2]
+    assert "Zhao Guihang/KHLFYY" in calls[0][2]
+    window.close()

@@ -12,10 +12,18 @@ import pyvips
 
 if __package__:
     from .drag_bridge import PageDragBridge
-    from .print_support import physical_size_mm, page_layout, draw_print_page
+    from .print_support import physical_size_mm, page_layout
+    from .print_dialog import PrintDialog, render_job
+    from .ui_style import APP_STYLE, toolbar_icon
 else:
     from drag_bridge import PageDragBridge
-    from print_support import physical_size_mm, page_layout, draw_print_page
+    from print_support import physical_size_mm, page_layout
+    from print_dialog import PrintDialog, render_job
+    from ui_style import APP_STYLE, toolbar_icon
+
+APP_VERSION = "0.1"
+LAST_UPDATED = "2026-12-31"
+
 
 def find_tiffcp():
     """Find the project-local Windows TIFF tools or a system installation."""
@@ -35,6 +43,7 @@ from PySide6.QtCore import (
     QMimeData,
     QRectF,
     QTimer,
+    QEventLoop,
 )
 from PySide6.QtGui import (
     QAction,
@@ -44,9 +53,8 @@ from PySide6.QtGui import (
     QIcon,
     QColor,
     QKeySequence,
-    QPageLayout,
 )
-from PySide6.QtPrintSupport import QPrinter, QPrintDialog, QPageSetupDialog
+from PySide6.QtPrintSupport import QPrinter
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -670,9 +678,7 @@ class ImageView(QGraphicsView):
         self._pan_drag_position = None
         self._pan_button = None
 
-        self.setBackgroundBrush(
-            Qt.GlobalColor.darkGray
-        )
+        self.setBackgroundBrush(QColor("#596574"))
 
         self.setRenderHints(
             QPainter.RenderHint.Antialiasing
@@ -847,6 +853,7 @@ class MainWindow(QMainWindow):
         super().__init__()
 
         self.setWindowTitle("TIFViewer")
+        self.setStyleSheet(APP_STYLE)
 
         self.resize(1200, 800)
 
@@ -857,7 +864,6 @@ class MainWindow(QMainWindow):
         self.current_page = -1
 
         self.current_image_size = None
-        self.print_layout_override = None
 
         # The editable page sequence can reference pages in one or more files.
         self.pages = []
@@ -914,18 +920,21 @@ class MainWindow(QMainWindow):
 
         # Left thumbnail panel.
         left_widget = QWidget()
+        left_widget.setObjectName("thumbnailPanel")
 
         left_layout = QVBoxLayout(left_widget)
 
         left_layout.setContentsMargins(5, 5, 5, 5)
 
         page_label = QLabel("页面缩略图")
+        page_label.setObjectName("thumbnailTitle")
 
         page_label.setAlignment(
             Qt.AlignmentFlag.AlignCenter
         )
 
         self.page_list = PageListWidget()
+        self.page_list.setObjectName("pageList")
 
         self.page_list.setViewMode(
             QListView.ViewMode.IconMode
@@ -1005,7 +1014,7 @@ class MainWindow(QMainWindow):
     def _create_actions(self):
 
         self.open_action = QAction(
-            "打开 TIF",
+            "打开",
             self,
         )
 
@@ -1019,6 +1028,7 @@ class MainWindow(QMainWindow):
             "适应窗口",
             self,
         )
+        self.fit_action.setShortcut("Ctrl+0")
 
         self.fit_action.triggered.connect(
             self.image_view.fit_to_window
@@ -1031,7 +1041,7 @@ class MainWindow(QMainWindow):
         )
 
         self.merge_action = QAction(
-            "合并 TIF",
+            "合并",
             self,
         )
 
@@ -1042,10 +1052,11 @@ class MainWindow(QMainWindow):
         self.print_action = QAction("打印", self)
         self.print_action.setShortcut(QKeySequence(QKeySequence.StandardKey.Print))
         self.print_action.triggered.connect(self.print_pages)
-        self.page_setup_action = QAction("页面设置", self)
-        self.page_setup_action.triggered.connect(self.setup_print_page)
+        self.pdf_action = QAction("转PDF", self)
+        self.pdf_action.setShortcut("Ctrl+Shift+P")
+        self.pdf_action.triggered.connect(self.convert_to_pdf)
 
-        self.copy_pages_action = QAction("复制页面", self)
+        self.copy_pages_action = QAction("复制", self)
         self.copy_pages_action.setShortcut(
             QKeySequence(QKeySequence.StandardKey.Copy)
         )
@@ -1058,7 +1069,7 @@ class MainWindow(QMainWindow):
         self.undo_pages_action.setEnabled(False)
         self.undo_pages_action.triggered.connect(self.undo_page_edit)
 
-        self.paste_pages_action = QAction("粘贴页面", self)
+        self.paste_pages_action = QAction("粘贴", self)
         self.paste_pages_action.setShortcut(
             QKeySequence(QKeySequence.StandardKey.Paste)
         )
@@ -1100,17 +1111,32 @@ class MainWindow(QMainWindow):
         toolbar = QToolBar("主工具栏")
 
         toolbar.setMovable(False)
+        toolbar.setIconSize(QSize(26, 26))
+        toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
 
         self.addToolBar(toolbar)
+
+        for action, icon in (
+            (self.open_action, "folder-open"), (self.save_sequence_action, "save"),
+            (self.print_action, "printer"), (self.pdf_action, "pdf-document"),
+            (self.merge_action, "merge-pages"), (self.copy_pages_action, "copy"),
+            (self.paste_pages_action, "clipboard-paste"), (self.delete_pages_action, "trash"),
+            (self.undo_pages_action, "undo"), (self.fit_action, "scan"),
+            (self.actual_size_action, "zoom-in"),
+        ):
+            action.setIcon(toolbar_icon(icon))
 
         toolbar.addAction(self.open_action)
         toolbar.addAction(self.save_sequence_action)
         toolbar.addSeparator()
+        toolbar.addAction(self.print_action)
+        toolbar.addAction(self.pdf_action)
+        toolbar.addAction(self.merge_action)
+        toolbar.addSeparator()
+        toolbar.addAction(self.copy_pages_action)
+        toolbar.addAction(self.paste_pages_action)
         toolbar.addAction(self.delete_pages_action)
         toolbar.addAction(self.undo_pages_action)
-        toolbar.addSeparator()
-        toolbar.addAction(self.merge_action)
-        toolbar.addAction(self.print_action)
         toolbar.addSeparator()
         toolbar.addAction(self.fit_action)
         toolbar.addAction(self.actual_size_action)
@@ -1127,8 +1153,8 @@ class MainWindow(QMainWindow):
         file_menu.addAction(self.open_action)
 
         file_menu.addAction(self.merge_action)
-        file_menu.addAction(self.page_setup_action)
         file_menu.addAction(self.print_action)
+        file_menu.addAction(self.pdf_action)
 
         file_menu.addAction(self.save_sequence_action)
 
@@ -1143,6 +1169,24 @@ class MainWindow(QMainWindow):
         view_menu.addAction(self.fit_action)
         view_menu.addAction(self.actual_size_action)
 
+        about_menu = self.menuBar().addMenu("关于")
+        self.about_action = QAction("关于 TIFViewer", self)
+        self.about_action.triggered.connect(self.show_about)
+        about_menu.addAction(self.about_action)
+
+    def show_about(self):
+        QMessageBox.about(
+            self,
+            "关于 TIFViewer",
+            f"<h2>TIFViewer</h2>"
+            f"<p>一款轻量的 TIF 图纸查看器。</p>"
+            f"<p>作者：Zhao Guihang/KHLFYY<br>"
+            f"辅助：ChatGPT-6 Luna<br>"
+            f"许可证：MIT + NO CLAUDE (MITNC-1.0)<br>"
+            f"版本：{APP_VERSION}<br>"
+            f"最后更新：{LAST_UPDATED}</p>",
+        )
+
     # --------------------------------------------------------
     # Editable page sequence and page clipboard
     # --------------------------------------------------------
@@ -1154,7 +1198,7 @@ class MainWindow(QMainWindow):
 
         for index, page in enumerate(self.pages):
             placeholder = QPixmap(112, 144)
-            placeholder.fill(QColor("#eeeeee"))
+            placeholder.fill(QColor("#c5cfdb"))
 
             item = QListWidgetItem(
                 QIcon(placeholder),
@@ -1459,106 +1503,76 @@ class MainWindow(QMainWindow):
         image = pyvips.Image.new_from_file(
             page["filename"], page=page["source_page"], n=1, access="random"
         )
-        size = physical_size_mm(
-            page["filename"], page["source_page"], image.width, image.height
+        size = physical_size_mm(page["filename"], page["source_page"], image.width, image.height)
+        return size, page_layout(size, image.width, image.height), image.width, image.height
+
+    def _print_image(self, index, max_edge=None):
+        page = self.pages[index]
+        image = pyvips.Image.new_from_file(
+            page["filename"], page=page["source_page"], n=1, access="random"
         )
-        return size, page_layout(size, image.width, image.height)
-
-    def _make_printer(self):
-        printer = QPrinter(QPrinter.PrinterMode.HighResolution)
-        printer.setDocName(Path(self.current_file or "TIFViewer").stem)
-        _, layout = self._print_page_info(max(0, self.current_page))
-        self._set_printer_layout(printer, self.print_layout_override or layout)
-        return printer
-
-    def _set_printer_layout(self, printer, layout):
-        # Windows drivers may reject a whole layout with zero margins.
-        # Set the paper and orientation separately to preserve driver margins.
-        if not printer.setPageSize(layout.pageSize()):
-            raise RuntimeError("打印机不支持此纸张尺寸，请在页面设置中选择其他尺寸。")
-        if not printer.setPageOrientation(layout.orientation()):
-            raise RuntimeError("无法设置纸张方向。")
-        if self.print_layout_override is not None:
-            printer.setPageMargins(layout.margins(), layout.units())
-
-    def setup_print_page(self):
-        if not self.pages:
-            QMessageBox.information(self, "没有页面", "请先打开 TIF 文件。")
-            return
-        try:
-            printer = self._make_printer()
-            dialog = QPageSetupDialog(printer, self)
-            if dialog.exec() == QPageSetupDialog.DialogCode.Accepted:
-                self.print_layout_override = QPageLayout(printer.pageLayout())
-        except Exception as error:
-            QMessageBox.warning(self, "页面设置失败", str(error))
+        image, image_format = prepare_image(image)
+        if max_edge and max(image.width, image.height) > max_edge:
+            image = image.resize(max_edge / max(image.width, image.height), kernel="lanczos3")
+        return create_qimage(image.width, image.height, image_format, image.write_to_memory())
 
     def print_pages(self):
         if not self.pages:
             QMessageBox.information(self, "没有页面", "请先打开 TIF 文件。")
             return
-        painter = QPainter()
+        selected = sorted(self.page_list.row(item) for item in self.page_list.selectedItems())
+        dialog = PrintDialog(self, len(self.pages), self.current_page, selected,
+                             self._print_page_info, self._print_image,
+                             Path(self.current_file or "TIFViewer").stem)
+        dialog.exec()
+
+    def convert_to_pdf(self):
+        if not self.pages:
+            QMessageBox.information(self, "没有页面", "请先打开 TIF 文件。")
+            return
+        suggested = Path(self.current_file or "TIFViewer.tif").with_suffix(".pdf")
+        filename, _ = QFileDialog.getSaveFileName(
+            self, "转为 PDF", str(suggested), "PDF 文件 (*.pdf)"
+        )
+        if not filename:
+            return
+        if not filename.lower().endswith(".pdf"):
+            filename += ".pdf"
+            if Path(filename).exists() and QMessageBox.question(
+                self, "覆盖文件", "该 PDF 已存在，是否覆盖？"
+            ) != QMessageBox.StandardButton.Yes:
+                return
+        output = Path(filename)
+        temporary = output.with_name(f".{output.stem}.{uuid.uuid4().hex}.tmp.pdf")
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            printer = self._make_printer()
-            initial = QPageLayout(printer.pageLayout())
-            dialog = QPrintDialog(printer, self)
-            dialog.setWindowTitle("打印 TIF")
-            dialog.setMinMax(1, len(self.pages))
-            dialog.setOption(QPrintDialog.PrintDialogOption.PrintPageRange, True)
-            dialog.setOption(QPrintDialog.PrintDialogOption.PrintCurrentPage, True)
-            dialog.setOption(QPrintDialog.PrintDialogOption.PrintSelection,
-                             bool(self.page_list.selectedItems()))
-            printer.setPrintRange(QPrinter.PrintRange.AllPages)
-            if dialog.exec() != QPrintDialog.DialogCode.Accepted:
-                return
-            mode = printer.printRange()
-            if mode == QPrinter.PrintRange.CurrentPage:
-                indexes = [max(0, self.current_page)]
-            elif mode == QPrinter.PrintRange.Selection:
-                indexes = sorted(self.page_list.row(i) for i in self.page_list.selectedItems())
-            elif mode == QPrinter.PrintRange.PageRange:
-                indexes = list(range(max(1, printer.fromPage()) - 1,
-                                     min(len(self.pages), printer.toPage())))
-            else:
-                indexes = list(range(len(self.pages)))
-            if not indexes:
-                return
+            self.statusBar().showMessage("正在生成 PDF…")
+            QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+            printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+            printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
+            printer.setOutputFileName(str(temporary))
+            printer.setDocName(suggested.stem)
+            info = {}
 
-            def layout_key(layout):
-                rect = layout.fullRect(QPageLayout.Unit.Millimeter)
-                return (round(rect.width(), 2), round(rect.height(), 2))
+            def get_info(index):
+                if index not in info:
+                    info[index] = self._print_page_info(index)
+                return info[index]
 
-            # Preserve the user's selected paper and orientation. When unchanged,
-            # use each source page's physical size for mixed-size documents.
-            auto_size = (self.print_layout_override is None and
-                         layout_key(printer.pageLayout()) == layout_key(initial))
-            first_size, first_layout = self._print_page_info(indexes[0])
-            if auto_size:
-                self._set_printer_layout(printer, first_layout)
-            printer.setFullPage(True)
-            if not painter.begin(printer):
-                raise RuntimeError("无法启动打印任务。")
-            for output_index, index in enumerate(indexes):
-                size, layout = (first_size, first_layout) if output_index == 0 else self._print_page_info(index)
-                if output_index:
-                    if auto_size:
-                        self._set_printer_layout(printer, layout)
-                    if not printer.newPage():
-                        raise RuntimeError("无法创建下一张打印页面。")
-                page = self.pages[index]
-                image = pyvips.Image.new_from_file(
-                    page["filename"], page=page["source_page"], n=1, access="random"
-                )
-                image, image_format = prepare_image(image)
-                qimage = create_qimage(image.width, image.height, image_format,
-                                       image.write_to_memory())
-                draw_print_page(printer, painter, qimage, size,
-                                self.print_layout_override)
+            render_job(printer, list(range(len(self.pages))),
+                       lambda i: get_info(i)[1], get_info, self._print_image, True)
+            del printer
+            os.replace(temporary, output)
+            self.statusBar().showMessage(f"PDF 已保存：{output}", 8000)
         except Exception as error:
-            QMessageBox.critical(self, "打印失败", str(error))
+            QMessageBox.critical(self, "转 PDF 失败", str(error))
         finally:
-            if painter.isActive():
-                painter.end()
+            QApplication.restoreOverrideCursor()
+            if temporary.exists():
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def save_page_sequence(self):
 
@@ -1874,7 +1888,6 @@ class MainWindow(QMainWindow):
         self.load_token += 1
 
         self.current_file = str(path)
-        self.print_layout_override = None
 
         self.sequence_modified = False
         self.page_undo_stack.clear()

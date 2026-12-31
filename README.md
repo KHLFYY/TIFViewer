@@ -20,9 +20,9 @@ cd C:\Users\KH\Desktop\TIFVIEWER
 - 使用工具栏「适应窗口」或「100%」调整显示。
 - 「合并 TIF」选择多个文件并指定输出路径。
 - 缩小时根据当前显示比例实时重采样可见区域，以保留细线的覆盖率。
-- 「文件 → 页面设置」可调整纸张、方向和页边距。「打印」调用 Windows 打印对话框，可选择 Adobe PDF 等已安装打印机。
+- 「打印」打开实体打印窗口，可选择打印机、纸张、方向、缩放和页面范围，并实时预览。
 - 默认根据 TIFF 的分辨率标签推算纸张尺寸。缺少有效物理分辨率时使用 A4 并适应纸张。打印机支持的尺寸以驱动为准。
-- Windows 打印对话框可能提示应用不支持预览。可在页面设置中检查纸张和方向。输出为原始栅格图像，PDF 的最终效果取决于打印机驱动。
+- 「转PDF」直接保存全部页面，默认使用当前 TIFF 的文件名。原始尺寸模式下，超出纸张的部分会被裁切。输出为栅格图像。
 
 ## 跨窗口插入
 
@@ -47,3 +47,13 @@ powershell -ExecutionPolicy Bypass -File .\setup-windows.ps1
 ```
 
 如需执行实际图纸集成测试，将样本放在 dwg 目录，命名为 dwg1.tif、dwg2.tif、dwg3.tif。测试覆盖打开、缩略图、翻页、显示比例、合并像素和 PDF 页面尺寸检查。实际打印机输出与鼠标操作仍需在 Windows 桌面上观察。
+
+## 界面与快捷键
+
+工具栏使用图标和文字。Ctrl+0 适应窗口，Ctrl+Shift+P 转 PDF，Ctrl+P 打印。
+
+工具栏图标来自 [Lucide](https://lucide.dev/icons/)，许可文件位于 `src/tifviewer/assets/icons/LICENSE.txt`。
+
+## 开源许可
+
+本项目采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)。该许可允许一般使用、修改和分发，并将 Anthropic 及条款定义的关联方排除在授权范围之外。许可原文来自 [The Shop 的 MITNC-1.0](https://github.com/the-shop/mitnc/blob/c60939f0d38bcd3368c16680de33d2cf96adb87a/LICENSE)。第三方图标的许可见 `src/tifviewer/assets/icons/LICENSE.txt`，其他依赖遵循各自的许可。

@@ -3,8 +3,8 @@
 import math
 import struct
 
-from PySide6.QtCore import QSizeF, QRectF, QMarginsF
-from PySide6.QtGui import QPageLayout, QPageSize, QPainter
+from PySide6.QtCore import QSizeF, QMarginsF
+from PySide6.QtGui import QPageLayout, QPageSize
 
 
 def physical_size_mm(filename, page_index, width, height):
@@ -84,27 +84,3 @@ def page_layout(size_mm, width, height):
                    else QPageLayout.Orientation.Portrait)
     size = QPageSize(QSizeF(min(w, h), max(w, h)), QPageSize.Unit.Millimeter)
     return QPageLayout(size, orientation, QMarginsF(0, 0, 0, 0))
-
-
-def draw_print_page(printer, painter, image, size_mm, user_layout=None):
-    """Center at physical size, reducing only when the selected sheet is smaller."""
-    dpi = printer.resolution()
-    paper = printer.pageLayout().fullRectPixels(dpi)
-    if user_layout is not None:
-        margins = user_layout.margins(QPageLayout.Unit.Millimeter)
-        left, top, right, bottom = (round(v * dpi / 25.4) for v in
-                                   (margins.left(), margins.top(), margins.right(), margins.bottom()))
-        paper = paper.adjusted(left, top, -right, -bottom)
-        if paper.width() <= 0 or paper.height() <= 0:
-            raise ValueError("页边距超出纸张范围。")
-    if size_mm is None:
-        scale = min(paper.width() / image.width(), paper.height() / image.height())
-        w, h = image.width() * scale, image.height() * scale
-    else:
-        w, h = (v * dpi / 25.4 for v in size_mm)
-        scale = min(1.0, paper.width() / w, paper.height() / h)
-        w, h = w * scale, h * scale
-    target = QRectF(paper.x() + (paper.width() - w) / 2,
-                    paper.y() + (paper.height() - h) / 2, w, h)
-    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-    painter.drawImage(target, image)
