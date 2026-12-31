@@ -57,3 +57,23 @@ powershell -ExecutionPolicy Bypass -File .\setup-windows.ps1
 ## 开源许可
 
 本项目采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)。该许可允许一般使用、修改和分发，并将 Anthropic 及条款定义的关联方排除在授权范围之外。许可原文来自 [The Shop 的 MITNC-1.0](https://github.com/the-shop/mitnc/blob/c60939f0d38bcd3368c16680de33d2cf96adb87a/LICENSE)。第三方图标的许可见 `src/tifviewer/assets/icons/LICENSE.txt`，其他依赖遵循各自的许可。
+
+## 0.2 性能优化
+
+主视图使用 libvips 按可见区域异步渲染，缩小时按当前比例重采样。缩略图任务限制并发，并优先处理当前页和可见区域附近的页面。快速翻页会跳过过期任务。
+
+Windows 本机使用 `tools/benchmark_viewer.py` 对独立进程进行测量。以下为一次测试的峰值工作集，单位 MiB。结果受文件压缩方式、缓存和系统状态影响。
+
+| 样本 | 0.1 | 0.2 |
+| --- | ---: | ---: |
+| dwg1 | 666.5 | 247.6 |
+| dwg2 | 523.5 | 226.2 |
+| dwg3 | 322.2 | 220.8 |
+
+运行示例
+
+```powershell
+.\.venv\Scripts\python.exe tools/benchmark_viewer.py dwg/dwg1.tif
+```
+
+打印和 PDF 导出仍按原始页面分辨率处理，峰值内存可能高于查看时。部分压缩 TIFF 的区域读取也可能需要解码较大范围。

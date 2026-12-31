@@ -331,3 +331,70 @@ def test_about_menu(app, monkeypatch):
     assert APP_VERSION in calls[0][2] and LAST_UPDATED in calls[0][2]
     assert "Zhao Guihang/KHLFYY" in calls[0][2]
     window.close()
+
+def test_cancelled_page_loader(app, monkeypatch):
+    from threading import Event
+    from tifviewer.main import PageLoader
+    cancelled = Event()
+    cancelled.set()
+    worker = PageLoader("unused.tif", 0, 42, cancelled)
+    results = []
+    worker.signals.page_cancelled.connect(results.append)
+    worker.run()
+    assert results == [42]
+
+
+def test_thumbnail_queue_drains_on_errors(app):
+    window = MainWindow()
+    window.pages = [{"filename": "missing-test-file.tif", "source_page": i} for i in range(8)]
+    window.page_count = len(window.pages)
+    window._rebuild_page_items()
+    window.load_thumbnails()
+    assert len(window.thumbnail_workers) <= 2
+    wait_until(app, lambda: window.thumbnail_failed == len(window.pages))
+    assert not window.thumbnail_workers
+    assert not window._thumbnail_pending
+    window.close()
+
+def test_region_render_and_zoom(app, tmp_path):
+    import pyvips
+    from tifviewer.region_view import RegionDrawingItem
+    xy = pyvips.Image.xyz(2000, 1200)
+    image = (xy[0] != 900).cast("uchar")
+    path = tmp_path / "line.tif"
+    (image * 255).cast("uchar").tiffsave(str(path))
+    window = MainWindow()
+    window.show()
+    window.load_file(str(path))
+    wait_until(app, lambda: isinstance(window.image_view.image_item, RegionDrawingItem)
+               and window.image_view.image_item._cache is not None)
+    item = window.image_view.image_item
+    assert item._cache.width() < 2000
+    assert min(item._cache.pixelColor(x, item._cache.height() // 2).red()
+               for x in range(item._cache.width())) < 250
+    window.image_view.show_actual_size()
+    wait_until(app, lambda: item._cache_key[2] == item._cache_key[4]
+               and item._cache_key[3] == item._cache_key[5])
+    window.image_view.fit_to_window()
+    window.close()
+
+def test_rapid_page_switch_and_zoom(app):
+    path = SAMPLES / "dwg3.tif"
+    if not path.exists():
+        pytest.skip("Local sample not present")
+    window = MainWindow()
+    window.show()
+    window.load_file(str(path))
+    wait_until(app, lambda: window.image_view.image_item is not None)
+    for row in [3, 12, 1, 30, 7, 20, 4]:
+        window.load_page(row)
+        app.processEvents()
+    wait_until(app, lambda: not window.page_workers and window.image_view.image_item
+               and window.image_view.image_item._cache is not None)
+    assert window.current_page == 4
+    item = window.image_view.image_item
+    window.image_view.show_actual_size()
+    wait_until(app, lambda: item._cache_key[2] == item._cache_key[4])
+    window.image_view.fit_to_window()
+    wait_until(app, lambda: item._cache_key[2] > item._cache_key[4])
+    window.close()

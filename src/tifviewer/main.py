@@ -6,6 +6,8 @@ import subprocess
 import uuid
 import json
 import math
+from collections import deque
+from threading import Event
 from pathlib import Path
 
 import pyvips
@@ -15,13 +17,15 @@ if __package__:
     from .print_support import physical_size_mm, page_layout
     from .print_dialog import PrintDialog, render_job
     from .ui_style import APP_STYLE, toolbar_icon
+    from .region_view import RegionDrawingItem
 else:
     from drag_bridge import PageDragBridge
     from print_support import physical_size_mm, page_layout
     from print_dialog import PrintDialog, render_job
     from ui_style import APP_STYLE, toolbar_icon
+    from region_view import RegionDrawingItem
 
-APP_VERSION = "0.1"
+APP_VERSION = "0.2"
 LAST_UPDATED = "2026-12-31"
 
 
@@ -42,6 +46,7 @@ from PySide6.QtCore import (
     QSize,
     QMimeData,
     QRectF,
+    QPoint,
     QTimer,
     QEventLoop,
 )
@@ -173,6 +178,9 @@ class WorkerSignals(QObject):
         int, int, int, str, object
     )
 
+    source_loaded = Signal(int, object, str)
+    page_cancelled = Signal(int)
+
     page_error = Signal(
         int, str
     )
@@ -200,19 +208,23 @@ class WorkerSignals(QObject):
 
 class PageLoader(QRunnable):
 
-    def __init__(self, filename, page_index, token):
+    def __init__(self, filename, page_index, token, cancelled=None):
 
         super().__init__()
 
         self.filename = filename
         self.page_index = page_index
         self.token = token
+        self.cancelled = cancelled or Event()
 
         self.signals = WorkerSignals()
 
     def run(self):
 
         try:
+            if self.cancelled.is_set():
+                self.signals.page_cancelled.emit(self.token)
+                return
             image = pyvips.Image.new_from_file(
                 self.filename,
                 page=self.page_index,
@@ -222,15 +234,12 @@ class PageLoader(QRunnable):
 
             image, image_format = prepare_image(image)
 
-            pixel_data = image.write_to_memory()
-
-            self.signals.page_loaded.emit(
-                self.token,
-                image.width,
-                image.height,
-                image_format,
-                pixel_data,
-            )
+            if self.cancelled.is_set():
+                self.signals.page_cancelled.emit(self.token)
+                return
+            # Pass the lazy libvips image to the view. Pixel data is decoded
+            # only for the currently visible region by the render worker.
+            self.signals.source_loaded.emit(self.token, image, image_format)
 
         except Exception as error:
 
@@ -643,7 +652,9 @@ class DrawingItem(QGraphicsItem):
             height = max(1, round(rect.height() * scale))
             key = (rect.x(), rect.y(), rect.width(), rect.height(), width, height)
             if key != self._render_key:
-                self._render_image = self.image.copy(rect).scaled(
+                # A full-page crop would duplicate the largest buffer at fit zoom.
+                source = self.image if rect == self.image.rect() else self.image.copy(rect)
+                self._render_image = source.scaled(
                     width, height,
                     Qt.AspectRatioMode.IgnoreAspectRatio,
                     Qt.TransformationMode.SmoothTransformation,
@@ -718,6 +729,13 @@ class ImageView(QGraphicsView):
         )
 
         # Start every newly selected page in a predictable fit-to-window view.
+        self.fit_to_window()
+
+    def set_source(self, source, image_format, pool):
+        self.scene.clear()
+        self.image_item = RegionDrawingItem(source, image_format, pool)
+        self.scene.addItem(self.image_item)
+        self.scene.setSceneRect(self.image_item.boundingRect())
         self.fit_to_window()
 
     def fit_to_window(self):
@@ -879,6 +897,9 @@ class MainWindow(QMainWindow):
 
         # Keep worker references alive until completion.
         self.page_workers = {}
+        self._page_cancel = Event()
+        self._thumbnail_pending = deque()
+        self._closing = False
 
         self.thumbnail_workers = {}
 
@@ -893,6 +914,13 @@ class MainWindow(QMainWindow):
         self.thumbnail_failed = 0
 
         self._create_ui()
+        self._thumbnail_priority_timer = QTimer(self)
+        self._thumbnail_priority_timer.setSingleShot(True)
+        self._thumbnail_priority_timer.setInterval(80)
+        self._thumbnail_priority_timer.timeout.connect(self._prioritize_thumbnails)
+        self.page_list.verticalScrollBar().valueChanged.connect(
+            lambda _value: self._thumbnail_priority_timer.start()
+        )
         self.drag_bridge = PageDragBridge(
             self, self.page_list,
             lambda rows: [self.pages[row] for row in rows if 0 <= row < len(self.pages)],
@@ -1196,12 +1224,12 @@ class MainWindow(QMainWindow):
         self.page_list.blockSignals(True)
         self.page_list.clear()
 
+        placeholder = QPixmap(112, 144)
+        placeholder.fill(QColor("#c5cfdb"))
+        placeholder_icon = QIcon(placeholder)
         for index, page in enumerate(self.pages):
-            placeholder = QPixmap(112, 144)
-            placeholder.fill(QColor("#c5cfdb"))
-
             item = QListWidgetItem(
-                QIcon(placeholder),
+                placeholder_icon,
                 f"Page {index + 1}",
             )
             item.setTextAlignment(Qt.AlignmentFlag.AlignHCenter)
@@ -1489,7 +1517,11 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
 
-        # Keep QRunnable signal objects alive until all background work exits.
+        # Stop scheduling work and cancel obsolete page decoding before waiting.
+        self._closing = True
+        self._thumbnail_pending.clear()
+        self._thumbnail_priority_timer.stop()
+        self._page_cancel.set()
         self.thread_pool.waitForDone()
         QApplication.processEvents()
         self.page_workers.clear()
@@ -1930,34 +1962,42 @@ class MainWindow(QMainWindow):
     # --------------------------------------------------------
 
     def load_thumbnails(self):
+        # Keep only a small number of active jobs, even for very long TIFFs.
+        # Replacing the sequence discards unstarted jobs from the old sequence.
+        self._thumbnail_pending = deque(
+            (self.file_token, index, page["filename"], page["source_page"])
+            for index, page in enumerate(self.pages)
+            if (self.file_token, index) not in self.thumbnail_workers
+        )
+        self._prioritize_thumbnails()
+        self._pump_thumbnails()
 
-        if not self.pages:
+    def _prioritize_thumbnails(self):
+        if not self._thumbnail_pending:
             return
+        viewport = self.page_list.viewport()
+        center_row = self.page_list.currentRow()
+        for y in range(0, viewport.height(), 20):
+            index = self.page_list.indexAt(QPoint(viewport.width() // 2, y))
+            if index.isValid():
+                center_row = index.row()
+                break
+        center_row = max(0, center_row)
+        current_row = self.page_list.currentRow()
+        self._thumbnail_pending = deque(sorted(
+            self._thumbnail_pending,
+            key=lambda task: (task[1] != current_row, abs(task[1] - center_row)),
+        ))
 
-        current_file_token = self.file_token
-
-        for page_index, page in enumerate(self.pages):
-
-            worker = ThumbnailLoader(
-                page["filename"],
-                page["source_page"],
-                current_file_token,
-                list_index=page_index,
-            )
-
-            worker.signals.thumbnail_loaded.connect(
-                self.on_thumbnail_loaded
-            )
-
-            worker.signals.thumbnail_error.connect(
-                self.on_thumbnail_error
-            )
-
-            key = (current_file_token, page_index)
-
-            self.thumbnail_workers[key] = worker
-
-            # Lower priority than full-resolution page loading.
+    def _pump_thumbnails(self):
+        while not self._closing and self._thumbnail_pending and len(self.thumbnail_workers) < 2:
+            token, page_index, filename, source_page = self._thumbnail_pending.popleft()
+            if token != self.file_token:
+                continue
+            worker = ThumbnailLoader(filename, source_page, token, list_index=page_index)
+            worker.signals.thumbnail_loaded.connect(self.on_thumbnail_loaded)
+            worker.signals.thumbnail_error.connect(self.on_thumbnail_error)
+            self.thumbnail_workers[(token, page_index)] = worker
             self.thread_pool.start(worker, -1)
 
     # --------------------------------------------------------
@@ -1980,6 +2020,7 @@ class MainWindow(QMainWindow):
         )
 
         self.thumbnail_workers.pop(key, None)
+        self._pump_thumbnails()
 
         # Ignore thumbnails belonging to old files.
         if file_token != self.file_token:
@@ -2040,6 +2081,7 @@ class MainWindow(QMainWindow):
         )
 
         self.thumbnail_workers.pop(key, None)
+        self._pump_thumbnails()
 
         if file_token != self.file_token:
             return
@@ -2071,6 +2113,8 @@ class MainWindow(QMainWindow):
 
         page = self.pages[page_index]
 
+        self._page_cancel.set()
+        self._page_cancel = Event()
         self.load_token += 1
 
         token = self.load_token
@@ -2082,11 +2126,11 @@ class MainWindow(QMainWindow):
             page["filename"],
             page["source_page"],
             token,
+            self._page_cancel,
         )
 
-        worker.signals.page_loaded.connect(
-            self.on_page_loaded
-        )
+        worker.signals.page_cancelled.connect(self._on_page_cancelled)
+        worker.signals.source_loaded.connect(self.on_source_loaded)
 
         worker.signals.page_error.connect(
             self.on_page_error
@@ -2104,6 +2148,22 @@ class MainWindow(QMainWindow):
     # --------------------------------------------------------
     # Page loaded
     # --------------------------------------------------------
+
+    def _on_page_cancelled(self, token):
+        self.page_workers.pop(token, None)
+
+    def on_source_loaded(self, token, source, image_format):
+        self.page_workers.pop(token, None)
+        if token != self.load_token:
+            return
+        try:
+            self.image_view.set_source(source, image_format, self.thread_pool)
+            self.image_view.image_item.render_failed.connect(
+                lambda error: self.statusBar().showMessage(f"图像显示失败：{error}", 10000)
+            )
+            self._update_status(source.width, source.height)
+        except Exception as error:
+            self.on_page_error(token, str(error))
 
     def on_page_loaded(
         self,
