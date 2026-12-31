@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import pyvips
 import pytest
 from PySide6.QtWidgets import QApplication
-from PySide6.QtCore import QRectF
+from PySide6.QtCore import QRectF, QSettings
 from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtCore import Qt, QEvent, QPointF
@@ -38,6 +38,34 @@ def wait_until(app, condition, timeout=30):
             return
         time.sleep(0.01)
     pytest.fail("Timed out waiting for background tasks")
+
+
+def test_window_state_is_restored(app, tmp_path):
+    settings = QSettings(str(tmp_path / "window.ini"), QSettings.Format.IniFormat)
+    first = MainWindow(window_settings=settings)
+    first.show_with_saved_state()
+    app.processEvents()
+    assert first.isMaximized()
+    first.showNormal()
+    first.resize(700, 500)
+    app.processEvents()
+    size = first.size()
+    first.close()
+
+    second = MainWindow(window_settings=settings)
+    second.show_with_saved_state()
+    app.processEvents()
+    assert not second.isMaximized()
+    assert second.size() == size
+    second.showMaximized()
+    app.processEvents()
+    second.close()
+
+    third = MainWindow(window_settings=settings)
+    third.show_with_saved_state()
+    app.processEvents()
+    assert third.isMaximized()
+    third.close()
 
 
 @pytest.mark.parametrize("scale", [0.5, 0.1, 0.05])

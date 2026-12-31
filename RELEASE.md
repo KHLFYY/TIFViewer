@@ -33,3 +33,9 @@ NSIS 3.11 由构建脚本从 Tauri 的 NSIS 镜像下载，并以 NSIS 原始发
 - 安装后自动创建桌面快捷方式，卸载时移除。
 - 安装许可页说明 The Shop 为许可模板的原始署名，软件作者为 Zhao Guihang/KHLFYY。
 - 更新 Windows 文件版本与安装包版本。
+
+## 1.2
+
+- Dual-scope installation with on-demand administrator elevation.
+- Optional desktop shortcut and Windows default-app settings integration.
+- Remember window size, position and maximized state.

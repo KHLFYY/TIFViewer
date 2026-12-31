@@ -117,3 +117,11 @@ powershell -ExecutionPolicy Bypass -File .\tools\build-release.ps1
 ```
 
 结果位于 `dist`。详细发布检查见 [RELEASE.md](RELEASE.md)。
+
+### 安装范围与窗口状态
+
+- 安装时可选择仅为当前用户安装，或为所有用户安装。前者默认安装至 `%LOCALAPPDATA%\Programs\TIFViewer`，后者默认安装至 `C:\Program Files (x86)\TIFViewer` 并请求管理员权限。
+- 选择路径后可勾选桌面快捷方式和默认打开方式。默认打开方式选项会在安装结束后打开 Windows 设置，由用户确认 .tif 和 .tiff 的关联。
+- 首次启动默认最大化。正常退出后，程序会记住窗口的位置、大小和最大化状态。
+
+上述安装范围与窗口记忆功能自 1.2 起提供。

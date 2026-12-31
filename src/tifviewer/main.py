@@ -25,7 +25,7 @@ else:
     from ui_style import APP_STYLE, toolbar_icon, application_icon, logo_pixmap
     from region_view import RegionDrawingItem
 
-APP_VERSION = "1.1"
+APP_VERSION = "1.2"
 LAST_UPDATED = "2026-12-31"
 
 
@@ -53,6 +53,7 @@ from PySide6.QtCore import (
     QPoint,
     QTimer,
     QEventLoop,
+    QSettings,
 )
 from PySide6.QtGui import (
     QAction,
@@ -905,9 +906,10 @@ class ImageView(QGraphicsView):
 
 class MainWindow(QMainWindow):
 
-    def __init__(self):
+    def __init__(self, window_settings=None):
 
         super().__init__()
+        self.window_settings = window_settings
 
         self.setWindowTitle("TIFViewer")
         self.setWindowIcon(application_icon())
@@ -1519,6 +1521,17 @@ class MainWindow(QMainWindow):
             min(first_row, len(updated) - 1),
         )
 
+    def show_with_saved_state(self):
+        settings = self.window_settings
+        geometry = settings.value("window/geometry") if settings is not None else None
+        if geometry is not None:
+            self.restoreGeometry(geometry)
+        maximized = settings.value("window/maximized", True, type=bool) if settings is not None else True
+        if maximized:
+            self.showMaximized()
+        else:
+            self.showNormal()
+
     def closeEvent(self, event):
 
         if self.merge_workers:
@@ -1569,6 +1582,10 @@ class MainWindow(QMainWindow):
         self.thumbnail_workers.clear()
 
         event.accept()
+        if self.window_settings is not None:
+            self.window_settings.setValue("window/geometry", self.saveGeometry())
+            self.window_settings.setValue("window/maximized", self.isMaximized())
+            self.window_settings.sync()
         self.drag_bridge.close()
 
     def _print_page_info(self, index):
@@ -2323,9 +2340,9 @@ def main():
     app.setApplicationName("TIFViewer")
     app.setWindowIcon(application_icon())
 
-    window = MainWindow()
-
-    window.show()
+    settings = QSettings("KHLFYY", "TIFViewer")
+    window = MainWindow(window_settings=settings)
+    window.show_with_saved_state()
 
     if len(sys.argv) > 1:
         window.load_file(sys.argv[1])
