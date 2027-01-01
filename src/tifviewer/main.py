@@ -17,16 +17,16 @@ if __package__:
     from .print_support import physical_size_mm, page_layout
     from .print_dialog import PrintDialog, render_job
     from .ui_style import APP_STYLE, toolbar_icon, application_icon, logo_pixmap
-    from .region_view import RegionDrawingItem
+    from .region_view import RegionDrawingItem, image_smoothing_enabled
 else:
     from drag_bridge import PageDragBridge
     from print_support import physical_size_mm, page_layout
     from print_dialog import PrintDialog, render_job
     from ui_style import APP_STYLE, toolbar_icon, application_icon, logo_pixmap
-    from region_view import RegionDrawingItem
+    from region_view import RegionDrawingItem, image_smoothing_enabled
 
-APP_VERSION = "1.2"
-LAST_UPDATED = "2026-12-31"
+APP_VERSION = "1.3"
+LAST_UPDATED = "2027-01-01"
 
 
 def find_tiffcp():
@@ -647,7 +647,7 @@ class DrawingItem(QGraphicsItem):
 
         painter.save()
         try:
-            if scale >= 1:
+            if not image_smoothing_enabled(painter):
                 painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
                 painter.drawImage(self.boundingRect(), self.image)
                 return
@@ -657,8 +657,9 @@ class DrawingItem(QGraphicsItem):
             rect = option.exposedRect.intersected(self.boundingRect()).toAlignedRect()
             if rect.isEmpty():
                 return
-            width = max(1, round(rect.width() * scale))
-            height = max(1, round(rect.height() * scale))
+            sample_scale = min(scale, 1.0)
+            width = max(1, round(rect.width() * sample_scale))
+            height = max(1, round(rect.height() * sample_scale))
             key = (rect.x(), rect.y(), rect.width(), rect.height(), width, height)
             if key != self._render_key:
                 # A full-page crop would duplicate the largest buffer at fit zoom.

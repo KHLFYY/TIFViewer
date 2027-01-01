@@ -13,7 +13,7 @@ InstallDir "$LOCALAPPDATA\Programs\TIFViewer"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 SetCompressorDictSize 32
-VIProductVersion "1.2.0.0"
+VIProductVersion "1.3.0.0"
 VIAddVersionKey "ProductName" "TIFViewer"
 VIAddVersionKey "FileDescription" "TIFViewer Setup"
 VIAddVersionKey "FileVersion" "${APP_VERSION}"

@@ -226,4 +226,6 @@ __marimo__/
 .DS_Store
 .tools/
 dwg/
+LOCAL/
+TO DELETE/
 !tools/TIFViewer.spec

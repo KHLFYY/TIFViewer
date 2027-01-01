@@ -22,7 +22,7 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SAMPLES = ROOT / "dwg"
+SAMPLES = ROOT / "LOCAL" / "dwg"
 
 
 @pytest.fixture(scope="module")
@@ -66,6 +66,19 @@ def test_window_state_is_restored(app, tmp_path):
     app.processEvents()
     assert third.isMaximized()
     third.close()
+
+
+@pytest.mark.parametrize("dpr", [1, 2])
+@pytest.mark.parametrize("zoom, smooth", [(0.5, True), (0.99, True),
+                                          (1.0, False), (1.5, False), (4.0, False)])
+def test_image_smoothing_uses_logical_zoom(app, dpr, zoom, smooth):
+    from tifviewer.region_view import image_smoothing_enabled
+    canvas = QImage(40, 40, QImage.Format.Format_RGB32)
+    canvas.setDevicePixelRatio(dpr)
+    painter = QPainter(canvas)
+    painter.scale(zoom, zoom)
+    assert image_smoothing_enabled(painter) is smooth
+    painter.end()
 
 
 @pytest.mark.parametrize("scale", [0.5, 0.1, 0.05])
@@ -226,6 +239,14 @@ def test_print_dialog_controls(app):
     info = lambda i: ((210, 297), page_layout((210, 297), 120, 180), 120, 180)
     dialog = PrintDialog(None, 31, 0, [1, 3], info, lambda i, edge: image)
     assert len(dialog.indexes) == 31
+    assert dialog.paper.currentText() == "A4"
+    assert dialog.scale.currentText() == "适合可打印区域"
+    assert dialog.ranges.isEnabled()
+    QTest.keyClicks(dialog.ranges, "1-3,5")
+    assert dialog.scope.currentIndex() == 3
+    assert dialog.indexes == [0, 1, 2, 4]
+    dialog.ranges.clear()
+    dialog.scope.setCurrentIndex(0)
     dialog.paper.setCurrentIndex(4)  # A3
     dialog.orientation.setCurrentIndex(2)
     assert layout_key(dialog._layout(0)) == (420.0, 297.0)
@@ -239,6 +260,131 @@ def test_print_dialog_controls(app):
     dialog.ranges.setText("0-99")
     assert not dialog.print_button.isEnabled()
     dialog.close()
+
+
+def test_printable_area_respects_margins(app):
+    from PySide6.QtCore import QMarginsF
+    from PySide6.QtGui import QPageLayout, QPageSize
+    from tifviewer.print_dialog import printable_rect, image_rect
+    layout = QPageLayout(QPageSize(QPageSize.PageSizeId.A4),
+                         QPageLayout.Orientation.Landscape, QMarginsF(),
+                         QPageLayout.Unit.Millimeter, QMarginsF(8, 2, 12, 6))
+    area = printable_rect(layout)
+    assert (area.left(), area.top(), area.right(), area.bottom()) == pytest.approx(
+        (9, 5, 284, 203))
+    target = image_rect(area, (420, 297), 420, 297, True)
+    assert area.contains(target)
+    assert target.center() == area.center()
+    assert target.width() / target.height() == pytest.approx(420 / 297)
+
+
+def test_print_fit_leaves_border_on_a4(app, tmp_path):
+    from PySide6.QtCore import QSize
+    from PySide6.QtPdf import QPdfDocument
+    from tifviewer.print_dialog import render_job
+    layout = page_layout((297, 210), 420, 297)
+    image = QImage(420, 297, QImage.Format.Format_RGB32)
+    image.fill(QColor("black"))
+    output = tmp_path / "fit.pdf"
+    printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+    printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
+    printer.setOutputFileName(str(output))
+    render_job(printer, [0], lambda i: layout,
+               lambda i: ((420, 297), layout, 420, 297),
+               lambda i, edge: image, True, fit_printable=True)
+    del printer
+    document = QPdfDocument()
+    document.load(str(output))
+    rendered = document.render(0, QSize(842, 596))
+    assert not rendered.isNull()
+    assert rendered.pixelColor(421, 2).alpha() == 0
+    assert rendered.pixelColor(2, 298).alpha() == 0
+    assert rendered.pixelColor(421, 298).lightness() < 20
+    assert rendered.pixelColor(421, 16).lightness() < 20
+    document.close()
+
+
+def test_print_dialog_lists_virtual_printers(app, monkeypatch):
+    import tifviewer.print_dialog as printing
+    class Printers:
+        @staticmethod
+        def availablePrinterNames():
+            return ["Office Printer", "Adobe PDF", "Microsoft Print to PDF"]
+        @staticmethod
+        def defaultPrinterName():
+            return "Adobe PDF"
+        @staticmethod
+        def printerInfo(name):
+            return None
+    monkeypatch.setattr(printing, "QPrinterInfo", Printers)
+    monkeypatch.setattr(printing.PrintDialog, "_printable_area",
+                        lambda self, layout: printing.printable_rect(layout))
+    image = QImage(120, 180, QImage.Format.Format_RGB32)
+    image.fill(QColor("white"))
+    info = lambda i: ((210, 297), page_layout((210, 297), 120, 180), 120, 180)
+    dialog = printing.PrintDialog(None, 1, 0, [], info, lambda i, edge: image)
+    assert dialog.printer.count() == 3
+    assert dialog.printer.currentData() == "Adobe PDF"
+    dialog.close()
+
+
+def test_duplex_selection_is_sent_to_driver(app, monkeypatch):
+    import tifviewer.print_dialog as printing
+    real_printer = QPrinter
+    class Info:
+        def isNull(self):
+            return False
+        def supportedDuplexModes(self):
+            return [real_printer.DuplexMode.DuplexNone,
+                    real_printer.DuplexMode.DuplexLongSide,
+                    real_printer.DuplexMode.DuplexShortSide]
+    class Printers:
+        @staticmethod
+        def availablePrinterNames():
+            return ["Duplex Printer", "Simplex Printer"]
+        @staticmethod
+        def defaultPrinterName():
+            return "Duplex Printer"
+        @staticmethod
+        def printerInfo(name):
+            return Info() if name == "Duplex Printer" else None
+    sent = []
+    class Printer:
+        DuplexMode = real_printer.DuplexMode
+        PrinterMode = real_printer.PrinterMode
+        def __init__(self, mode):
+            pass
+        def setPrinterName(self, name):
+            pass
+        def setDocName(self, name):
+            pass
+        def isValid(self):
+            return True
+        def setDuplex(self, mode):
+            sent.append(mode)
+        def supportsMultipleCopies(self):
+            return False
+        def setCopyCount(self, count):
+            pass
+    monkeypatch.setattr(printing, "QPrinterInfo", Printers)
+    monkeypatch.setattr(printing.PrintDialog, "_printable_area",
+                        lambda self, layout: printing.printable_rect(layout))
+    image = QImage(120, 180, QImage.Format.Format_RGB32)
+    info = lambda i: ((210, 297), page_layout((210, 297), 120, 180), 120, 180)
+    dialog = printing.PrintDialog(None, 1, 0, [], info, lambda i, edge: image)
+    dialog.duplex.setCurrentIndex(2)
+    dialog.printer.setCurrentIndex(1)
+    assert dialog.duplex.currentIndex() == 0
+    assert not dialog.duplex.model().item(1).isEnabled()
+    dialog.printer.setCurrentIndex(0)
+    dialog.duplex.setCurrentIndex(2)
+    dialog.copies.setValue(2)
+    jobs = []
+    monkeypatch.setattr(printing, "QPrinter", Printer)
+    monkeypatch.setattr(printing, "render_job", lambda *args, **kwargs: jobs.append(args[1]))
+    dialog._print()
+    assert sent == [real_printer.DuplexMode.DuplexShortSide]
+    assert len(jobs) == 2
 
 
 def test_direct_pdf_uses_source_name(app, tmp_path, monkeypatch):

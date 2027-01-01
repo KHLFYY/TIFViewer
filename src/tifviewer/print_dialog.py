@@ -41,7 +41,23 @@ def layout_key(layout):
     return round(r.width(), 2), round(r.height(), 2)
 
 
-def render_job(printer, indexes, get_layout, get_info, get_image, fit):
+def printable_rect(layout):
+    """Use device minimum margins and leave a small safety inset."""
+    measured = QPageLayout(layout)
+    measured.setUnits(QPageLayout.Unit.Millimeter)
+    paper = measured.fullRect(QPageLayout.Unit.Millimeter)
+    margins = measured.minimumMargins()
+    left, top, right, bottom = (
+        max(5.0, value + 1.0)
+        for value in (margins.left(), margins.top(), margins.right(), margins.bottom())
+    )
+    area = paper.adjusted(left, top, -right, -bottom)
+    if area.width() <= 0 or area.height() <= 0:
+        raise RuntimeError("打印机可打印区域过小，请选择其他纸张或打印机。")
+    return area
+
+
+def render_job(printer, indexes, get_layout, get_info, get_image, fit, *, fit_printable=False):
     """Print one page at a time, changing driver settings only when needed."""
     if not indexes:
         return
@@ -73,12 +89,13 @@ def render_job(printer, indexes, get_layout, get_info, get_image, fit):
             size, _, width, height = get_info(index)
             w, h = layout_key(layout)
             paper = QRectF(0, 0, w, h)
-            target = image_rect(paper, size, width, height, fit)
+            area = printable_rect(printer.pageLayout()) if fit_printable else paper
+            target = image_rect(area, size, width, height, fit)
             painter.save()
             try:
                 scale = printer.resolution() / 25.4
                 painter.scale(scale, scale)
-                painter.setClipRect(paper)
+                painter.setClipRect(area)
                 painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
                 painter.drawImage(target, image)
             finally:
@@ -93,8 +110,8 @@ class PaperPreview(QWidget):
         self.setMinimumSize(360, 390)
         self.data = None
 
-    def set_page(self, image, size, width, height, layout, fit):
-        self.data = image, size, width, height, layout, fit
+    def set_page(self, image, size, width, height, layout, fit, area):
+        self.data = image, size, width, height, layout, fit, area
         self.update()
 
     def paintEvent(self, event):
@@ -102,7 +119,7 @@ class PaperPreview(QWidget):
         p.fillRect(self.rect(), QColor("#666970"))
         if not self.data:
             return
-        image, size, width, height, layout, fit = self.data
+        image, size, width, height, layout, fit, area = self.data
         w, h = layout_key(layout)
         scale = min((self.width() - 36) / w, (self.height() - 36) / h)
         if scale <= 0:
@@ -111,9 +128,9 @@ class PaperPreview(QWidget):
         p.scale(scale, scale)
         paper = QRectF(0, 0, w, h)
         p.fillRect(paper, Qt.GlobalColor.white)
-        p.setClipRect(paper)
+        p.setClipRect(area)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        p.drawImage(image_rect(paper, size, width, height, fit), image)
+        p.drawImage(image_rect(area, size, width, height, fit), image)
 
 
 class PrintDialog(QDialog):
@@ -128,13 +145,13 @@ class PrintDialog(QDialog):
         self.info_cache = {}
         self.preview_index = None
         self.preview_image = None
+        self.printable_areas = {}
         self.indexes = []
         self.printer = QComboBox()
         for name in QPrinterInfo.availablePrinterNames():
-            if not is_virtual_printer(name):
-                self.printer.addItem(name, name)
+            self.printer.addItem(name, name)
         if not self.printer.count():
-            self.printer.addItem("未检测到实体打印机", None)
+            self.printer.addItem("未检测到打印机", None)
         default = QPrinterInfo.defaultPrinterName()
         if default and self.printer.findText(default) >= 0:
             self.printer.setCurrentIndex(self.printer.findText(default))
@@ -142,16 +159,24 @@ class PrintDialog(QDialog):
         self.paper.addItem("按各页原始尺寸", None)
         for label, ident in PAPERS:
             self.paper.addItem(label, ident)
+        self.paper.setCurrentIndex(self.paper.findText("A4"))
         self.orientation = QComboBox()
         self.orientation.addItems(["自动", "纵向", "横向"])
         self.scale = QComboBox()
-        self.scale.addItems(["适应纸张", "原始尺寸"])
+        self.scale.addItems(["适合可打印区域", "原始尺寸"])
+        self.duplex = QComboBox()
+        for label, mode in (
+            ("单面", QPrinter.DuplexMode.DuplexNone),
+            ("双面（长边翻转）", QPrinter.DuplexMode.DuplexLongSide),
+            ("双面（短边翻转）", QPrinter.DuplexMode.DuplexShortSide),
+        ):
+            self.duplex.addItem(label, mode)
+        self._duplex_modes = {}
         self.scope = QComboBox()
         self.scope.addItems(["全部页面", "当前页", "选中页面", "指定页码"])
         self.scope.model().item(2).setEnabled(bool(selected))
         self.ranges = QLineEdit()
         self.ranges.setPlaceholderText("例如 1-3,5")
-        self.ranges.setEnabled(False)
         self.copies = QSpinBox()
         self.copies.setRange(1, 999)
         self.dimensions = QLabel()
@@ -170,6 +195,7 @@ class PrintDialog(QDialog):
         form = QFormLayout()
         for label, widget in [("打印机", self.printer), ("纸张", self.paper),
                               ("方向", self.orientation), ("缩放", self.scale),
+                              ("单双面", self.duplex),
                               ("页面", self.scope), ("页码", self.ranges),
                               ("份数", self.copies), ("纸张尺寸", self.dimensions)]:
             form.addRow(label, widget)
@@ -189,9 +215,35 @@ class PrintDialog(QDialog):
         outer = QVBoxLayout(self)
         outer.addLayout(body, 1)
         outer.addWidget(self.buttons)
-        for widget in (self.paper, self.orientation, self.scale, self.scope):
+        for widget in (self.printer, self.paper, self.orientation, self.scale, self.scope):
             widget.currentIndexChanged.connect(self._refresh)
-        self.ranges.textChanged.connect(self._refresh)
+        self.ranges.textChanged.connect(self._range_changed)
+        self.printer.currentIndexChanged.connect(self._update_duplex_options)
+        self._update_duplex_options()
+        self._refresh()
+
+    def _update_duplex_options(self, *args):
+        name = self.printer.currentData()
+        if name not in self._duplex_modes:
+            info = QPrinterInfo.printerInfo(name) if name else None
+            self._duplex_modes[name] = (
+                set(info.supportedDuplexModes()) if info and not info.isNull() else set()
+            )
+        supported = self._duplex_modes[name]
+        for index in (1, 2):
+            mode = self.duplex.itemData(index)
+            self.duplex.model().item(index).setEnabled(mode in supported)
+        if self.duplex.currentIndex() and self.duplex.currentData() not in supported:
+            self.duplex.setCurrentIndex(0)
+        self.duplex.setToolTip(
+            "双面选项取决于打印机驱动报告的支持情况。"
+            if any(self.duplex.model().item(i).isEnabled() for i in (1, 2))
+            else "当前打印机驱动未报告支持自动双面打印。"
+        )
+
+    def _range_changed(self, text):
+        if text.strip() and self.scope.currentIndex() != 3:
+            self.scope.setCurrentIndex(3)
         self._refresh()
 
     def _info(self, index):
@@ -232,8 +284,21 @@ class PrintDialog(QDialog):
                                   else QPageLayout.Orientation.Landscape)
         return layout
 
+    def _printable_area(self, layout):
+        name = self.printer.currentData()
+        key = (name, layout_key(layout))
+        if key not in self.printable_areas:
+            device_layout = layout
+            if name:
+                device = QPrinter(QPrinter.PrinterMode.HighResolution)
+                device.setPrinterName(name)
+                if (device.isValid() and device.setPageSize(layout.pageSize())
+                        and device.setPageOrientation(layout.orientation())):
+                    device_layout = device.pageLayout()
+            self.printable_areas[key] = printable_rect(device_layout)
+        return self.printable_areas[key]
+
     def _refresh(self, *args):
-        self.ranges.setEnabled(self.scope.currentIndex() == 3)
         self.indexes = self._indexes()
         self.print_button.setEnabled(bool(self.indexes) and self.printer.currentData() is not None)
         if not self.indexes:
@@ -251,7 +316,7 @@ class PrintDialog(QDialog):
                 self.preview_image = self.get_image(index, 1200)
                 self._loaded_index = index
             self.preview.set_page(self.preview_image, size, width, height, layout,
-                                  self.scale.currentIndex() == 0)
+                                  self.scale.currentIndex() == 0, self._printable_area(layout))
             w, h = layout_key(layout)
             self.dimensions.setText(f"{w:g} × {h:g} mm")
             self.page_label.setText(f"第 {index + 1} 页")
@@ -278,14 +343,15 @@ class PrintDialog(QDialog):
             printer.setDocName(self.document_name)
             if not printer.isValid():
                 raise RuntimeError("打印机不可用。")
+            printer.setDuplex(self.duplex.currentData())
             driver_copies = bool(name and printer.supportsMultipleCopies())
             printer.setCopyCount(self.copies.value() if driver_copies else 1)
-            if not driver_copies and self.copies.value() > 1:
-                indexes = self.indexes * self.copies.value()
-            else:
-                indexes = self.indexes
-            render_job(printer, indexes, self._layout, self._info, self.get_image,
-                       self.scale.currentIndex() == 0)
+            if driver_copies:
+                printer.setCollateCopies(True)
+            jobs = 1 if driver_copies else self.copies.value()
+            for _ in range(jobs):
+                render_job(printer, self.indexes, self._layout, self._info, self.get_image,
+                           self.scale.currentIndex() == 0, fit_printable=True)
         except Exception as error:
             QMessageBox.critical(self, "打印失败", str(error))
             return

@@ -7,6 +7,12 @@ from PySide6.QtGui import QImage, QPainter
 from PySide6.QtWidgets import QGraphicsObject, QGraphicsItem
 
 
+def image_smoothing_enabled(painter):
+    """Use the logical zoom, independent of the display's pixel ratio."""
+    transform = painter.worldTransform()
+    return math.hypot(transform.m11(), transform.m12()) < 1.0 - 1e-9
+
+
 class RenderSignals(QObject):
     finished = Signal(object, object, str)
 
@@ -109,7 +115,8 @@ class RegionDrawingItem(QGraphicsObject):
         if self._cache is not None:
             x, y, width, height, _, _ = self._cache_key
             painter.save()
-            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform,
+                                  image_smoothing_enabled(painter))
             painter.drawImage(QRectF(x, y, width, height), self._cache)
             painter.restore()
         if not covered and key != self._cache_key and key != self._failed_key and self._worker is None:
